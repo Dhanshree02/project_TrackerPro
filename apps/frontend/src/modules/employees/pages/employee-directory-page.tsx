@@ -63,13 +63,16 @@ import {
   fetchEmailDomainOptions,
   fetchNationalityOptions,
   fetchOfficeOptions,
+  fetchReportingManagerCatalog,
   fetchReportingManagerOptions,
   fetchWorkLocationOptions,
   fetchCertificationOptions,
   fetchGraduationDegreeOptions,
   fetchPostGraduationDegreeOptions,
+  matchesReportingManagerFilter,
   toUiEmployeeFromList,
   uploadEmployeeDocuments,
+  type ApiMetaOption,
 } from "@/modules/employees/api/employees";
 import {
   ONBOARD_DOC_SLOTS,
@@ -108,6 +111,11 @@ import {
 import { type Employee } from "@/lib/employee-data";
 import { Modal } from "@/modules/projects/pages/projects-list-page";
 import { EmployeeFormModal } from "@/modules/employees/components/employee-form-modal";
+import {
+  JoiningDateFilter,
+  matchesJoiningDateRange,
+  type JoiningDateRangeValue,
+} from "@/modules/employees/components/joining-date-filter";
 
 const employeeDirectoryRoute = getRouteApi("/employee-directory/");
 
@@ -191,7 +199,7 @@ function compareEmployees(a: Employee, b: Employee, key: DirectorySortKey): numb
 }
 
 // ── Allocation Status type ──────────────────────────
-type AllocationStatus = "Occupied" | "Free" | "OnLeave";
+type AllocationStatus = "Occupied" | "UnderShadow" | "Free" | "OnLeave";
 
 function todayLocalIso(): string {
   const d = new Date();
@@ -208,7 +216,8 @@ function getAllocationStatus(e: Employee): AllocationStatus {
     return "OnLeave";
   }
 
-  // Priority 2: Occupied if marked for a project and allocation end date is yet to finish, else Free.
+  // Priority 2: Occupied or Under Shadow if allocated to a project / shadow team and allocation end date is yet to finish, else Free.
+  if (e.allocationStatus === "Under Shadow") return "UnderShadow";
   if (e.allocationStatus === "Occupied") return "Occupied";
   if (e.allocationStatus === "Free") return "Free";
 
@@ -304,7 +313,7 @@ function dash(value?: string | null): string {
   return value && value.trim() && value !== "—" && value !== "–" && value !== "-" ? value : "—";
 }
 
-type DirectoryFilterSkip = "dept" | "desig" | "subDept" | "role" | "status";
+type DirectoryFilterSkip = "dept" | "desig" | "subDept" | "role" | "reportingManager" | "status" | "joiningDate";
 
 function listedLabels(values: Iterable<string | null | undefined>): string[] {
   const names = new Set<string>();
@@ -319,12 +328,14 @@ function listedLabels(values: Iterable<string | null | undefined>): string[] {
 function AllocationStatusBadge({ status }: { status: AllocationStatus }) {
   const map: Record<AllocationStatus, string> = {
     Occupied: "border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400",
+    UnderShadow: "border-violet-500/30 bg-violet-500/10 text-violet-600 dark:text-violet-400",
     Free: "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
     OnLeave: "border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-400",
   };
 
   const labels: Record<AllocationStatus, string> = {
     Occupied: "Occupied",
+    UnderShadow: "Under Shadow",
     Free: "Free",
     OnLeave: "On Leave",
   };
@@ -808,13 +819,16 @@ export function EmployeeDirectoryPage() {
   const [desig, setDesig] = useState("");
   const [subDept, setSubDept] = useState("");
   const [onFloorRole, setOnFloorRole] = useState("");
+  const [reportingManagerFilter, setReportingManagerFilter] = useState("");
   const [status, setStatus] = useState("");
+  const [joiningDateRange, setJoiningDateRange] = useState<JoiningDateRangeValue>({});
 
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(15);
   const [onboardOpen, setOnboardOpen] = useState(false);
   const [dbEmployees, setDbEmployees] = useState<Employee[]>([]);
   const [managers, setManagers] = useState<{ id: string; name: string }[]>([]);
+  const [reportingManagerCatalog, setReportingManagerCatalog] = useState<ApiMetaOption[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [sortKey, setSortKey] = useState<DirectorySortKey>("id");
@@ -838,9 +852,13 @@ export function EmployeeDirectoryPage() {
     setIsLoading(true);
     setLoadError(null);
     try {
-      const items = await fetchAllEmployees();
+      const [items, rmCatalog] = await Promise.all([
+        fetchAllEmployees(),
+        fetchReportingManagerCatalog().catch(() => [] as ApiMetaOption[]),
+      ]);
       setDbEmployees(items.map(toUiEmployeeFromList));
       setManagers(items.map((item) => ({ id: item.id, name: item.fullName })));
+      setReportingManagerCatalog(rmCatalog);
     } catch (error: any) {
       const message = error?.message ?? "Failed to load employees from database";
       setLoadError(message);
@@ -878,15 +896,30 @@ export function EmployeeDirectoryPage() {
         return false;
       }
       if (
+        skip !== "reportingManager" &&
+        reportingManagerFilter &&
+        !matchesReportingManagerFilter(
+          employee.reportingManagerId,
+          employee.reportingManager,
+          reportingManagerFilter,
+          reportingManagerCatalog,
+        )
+      ) {
+        return false;
+      }
+      if (
         skip !== "status" &&
         status &&
         !(employee.status === status || (status === "Active" && employee.status === "Resignation Under Review"))
       ) {
         return false;
       }
+      if (skip !== "joiningDate" && !matchesJoiningDateRange(employee.joiningDate, joiningDateRange)) {
+        return false;
+      }
       return true;
     },
-    [q, dept, desig, subDept, onFloorRole, status],
+    [q, dept, desig, subDept, onFloorRole, reportingManagerFilter, reportingManagerCatalog, status, joiningDateRange],
   );
 
   const departmentFilterOptions = useMemo(
@@ -915,6 +948,11 @@ export function EmployeeDirectoryPage() {
         listedEmployees.filter((employee) => matchesDirectoryFilters(employee, "role")).map((employee) => employee.jobRoleName),
       ),
     [listedEmployees, matchesDirectoryFilters],
+  );
+
+  const reportingManagerFilterOptions = useMemo(
+    () => reportingManagerCatalog.map((rm) => ({ value: rm.id, label: rm.name })),
+    [reportingManagerCatalog],
   );
 
   const statusFilterOptions = useMemo(
@@ -1089,7 +1127,7 @@ export function EmployeeDirectoryPage() {
   // Reset page when filters, tab, or pageSize change
   useEffect(() => {
     setPage(1);
-  }, [q, dept, desig, subDept, onFloorRole, status, tab, sortKey, sortDir, poolSortKey, poolSortDir, pageSize, years]);
+  }, [q, dept, desig, subDept, onFloorRole, reportingManagerFilter, status, joiningDateRange, tab, sortKey, sortDir, poolSortKey, poolSortDir, pageSize, years]);
 
   // Guard with dynamic RBAC: users with view access can view; users without access are redirected
   if (!permissionsLoading && !canViewDirectory) return <Navigate to="/access-denied" />;
@@ -1100,14 +1138,18 @@ export function EmployeeDirectoryPage() {
       ? `${activeRows.length} of ${dbEmployees.length} employees`
       : `${activeRows.length} of ${dbEmployees.length} resources active`;
 
-  const hasActiveFilters = Boolean(q || dept || desig || subDept || onFloorRole || status);
+  const hasActiveFilters = Boolean(
+    q || dept || desig || subDept || onFloorRole || reportingManagerFilter || status || joiningDateRange.from || joiningDateRange.to,
+  );
   const clearAllFilters = () => {
     setQ("");
     setDept("");
     setDesig("");
     setSubDept("");
     setOnFloorRole("");
+    setReportingManagerFilter("");
     setStatus("");
+    setJoiningDateRange({});
   };
 
   return (
@@ -1150,7 +1192,7 @@ export function EmployeeDirectoryPage() {
 
       {/* Row 2: Filter and Search Bar (matching Exit Summary card design) */}
       <div className="mb-4 rounded-xl border border-border bg-card p-3.5 shadow-xs">
-        <div className="grid grid-cols-1 items-center gap-2.5 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.35fr)_repeat(5,minmax(0,1fr))]">
+        <div className="grid grid-cols-1 items-center gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
           {/* Search input */}
           <div className="relative min-w-0">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
@@ -1219,6 +1261,17 @@ export function EmployeeDirectoryPage() {
             />
           </div>
 
+          {/* Reporting Manager Filter */}
+          <div className="min-w-0">
+            <SearchableSelect
+              value={reportingManagerFilter}
+              onChange={setReportingManagerFilter}
+              placeholder="All Reporting Managers"
+              options={reportingManagerFilterOptions}
+              className="w-full"
+            />
+          </div>
+
           {/* Status Filter */}
           <div className="min-w-0">
             <FilterSelect
@@ -1229,11 +1282,19 @@ export function EmployeeDirectoryPage() {
             />
           </div>
 
+          {/* Joining Date Calendar Filter */}
+          <div className="min-w-0">
+            <JoiningDateFilter
+              value={joiningDateRange}
+              onChange={setJoiningDateRange}
+            />
+          </div>
+
           {hasActiveFilters && (
             <button
               type="button"
               onClick={clearAllFilters}
-              className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-md border border-dashed border-border px-3 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              className="inline-flex h-9 w-fit shrink-0 items-center justify-center gap-1.5 rounded-md border border-dashed border-border px-3 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               <span>Reset</span>

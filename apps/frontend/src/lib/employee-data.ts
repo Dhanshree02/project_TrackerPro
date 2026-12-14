@@ -89,7 +89,7 @@ export interface Employee {
   projectAllocated?: string;
   clientEngManagerMapping?: string;
   todayAttendance?: string;
-  allocationStatus?: "Occupied" | "Free" | "On Leave";
+  allocationStatus?: "Occupied" | "Under Shadow" | "Free" | "On Leave";
   allocationType?: "Shared" | "Dedicated" | "";
   allocationStartDate?: string;
   allocationEndDate?: string;

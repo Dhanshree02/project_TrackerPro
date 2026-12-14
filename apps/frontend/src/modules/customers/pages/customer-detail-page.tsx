@@ -31,7 +31,16 @@ import { useRoleContext } from "@/lib/role-context";
 import { usePermissions } from "@/lib/permissions";
 import { HealthPill, ProgressBar } from "@/components/pills";
 import { KycDocPreviewModal } from "@/modules/customers/components/kyc-preview-modal";
-import { fetchClient, mapApiClient, updateClient, formatCustomerId, getSubVentureKycUrl } from "@/modules/customers/api/clients";
+import {
+  fetchClient,
+  mapApiClient,
+  updateClient,
+  formatCustomerId,
+  getSubVentureKycUrl,
+  fetchClientManagerChangeRequests,
+  requestClientManagerChange,
+  type ApiManagerChangeRequest,
+} from "@/modules/customers/api/clients";
 import { EditCustomerInfoModal } from "@/modules/customers/components/edit-customer-info-modal";
 import { EditSubVentureModal } from "@/modules/customers/components/edit-sub-venture-modal";
 import { NewClientModal } from "@/modules/customers/pages/customers-list-page";
@@ -41,6 +50,12 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
 } from "@/components/ui/dropdown-menu";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { fetchSalesManagers, filterSalesManagers } from "@/lib/sales-managers";
 import { fetchEngagementManagers, filterEngagementManagers } from "@/lib/engagement-managers";
 import { fetchClientForRoute } from "@/lib/client-route-id";
@@ -168,24 +183,53 @@ export function CustomerDetailPage() {
 
   // Projects for this customer come from the projects API (client id + sub-venture name).
   const [clientProjects, setClientProjects] = useState<Project[]>([]);
+  const [managerChangeRequests, setManagerChangeRequests] = useState<ApiManagerChangeRequest[]>([]);
   useEffect(() => {
     if (!client?.id) {
       setClientProjects([]);
+      setManagerChangeRequests([]);
       return;
     }
     let cancelled = false;
-    fetchProjects({ clientId: client.id, perPage: 500 })
-      .then((page) => {
+    Promise.all([
+      fetchProjects({ clientId: client.id, perPage: 500 }),
+      fetchClientManagerChangeRequests(client.id).catch(() => [] as ApiManagerChangeRequest[]),
+    ])
+      .then(([page, changeReqs]) => {
         if (cancelled) return;
         setClientProjects((page.items ?? []).map((item) => mapApiProjectToProject(item) as Project));
+        setManagerChangeRequests(changeReqs);
       })
       .catch(() => {
-        if (!cancelled) setClientProjects([]);
+        if (!cancelled) {
+          setClientProjects([]);
+          setManagerChangeRequests([]);
+        }
       });
     return () => {
       cancelled = true;
     };
   }, [client?.id]);
+
+  const pendingEmRequest = useMemo(
+    () =>
+      managerChangeRequests.find(
+        (r) =>
+          r.managerRole === "Engagement Manager" &&
+          (r.status === "Pending" || r.status === "Hold" || r.status === "Request Changes"),
+      ) ?? null,
+    [managerChangeRequests],
+  );
+
+  const pendingSmRequest = useMemo(
+    () =>
+      managerChangeRequests.find(
+        (r) =>
+          r.managerRole === "Sales Manager" &&
+          (r.status === "Pending" || r.status === "Hold" || r.status === "Request Changes"),
+      ) ?? null,
+    [managerChangeRequests],
+  );
 
   // EM — current value from clients.EngagementManager (DB); candidates from
   // employees whose designation is "Engagement Manager" (mst_designations).
@@ -262,34 +306,38 @@ export function CustomerDetailPage() {
     if (role === "Engagement Manager") {
       setEmSaving(true);
       try {
-        const updated = await updateClient(client.id, {
-          engagementManager: employee.fullName,
+        await requestClientManagerChange(client.id, {
+          managerRole: "Engagement Manager",
+          requestedManagerName: employee.fullName,
+          requestedManagerId: employee.id,
         });
-        setClient(mapApiClient(updated));
-        setEmName(updated.engagementManager?.trim() || employee.fullName);
+        const freshReqs = await fetchClientManagerChangeRequests(client.id).catch(() => managerChangeRequests);
+        setManagerChangeRequests(freshReqs);
         setConfirmManagerChange(null);
         setShowEMPicker(false);
         setEmSearch("");
-        toast.success(`Engagement Manager changed to ${employee.fullName}`);
+        toast.success(`Approval request sent to HOD to change Engagement Manager to ${employee.fullName}`);
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : "Could not update Engagement Manager");
+        toast.error(error instanceof Error ? error.message : "Could not submit Engagement Manager change request");
       } finally {
         setEmSaving(false);
       }
     } else {
       setSmSaving(true);
       try {
-        const updated = await updateClient(client.id, {
-          salesManager: employee.fullName,
+        await requestClientManagerChange(client.id, {
+          managerRole: "Sales Manager",
+          requestedManagerName: employee.fullName,
+          requestedManagerId: employee.id,
         });
-        setClient(mapApiClient(updated));
-        setSmName(updated.salesManager?.trim() || employee.fullName);
+        const freshReqs = await fetchClientManagerChangeRequests(client.id).catch(() => managerChangeRequests);
+        setManagerChangeRequests(freshReqs);
         setConfirmManagerChange(null);
         setShowSMPicker(false);
         setSmSearch("");
-        toast.success(`Sales Manager changed to ${employee.fullName}`);
+        toast.success(`Approval request sent to HOD to change Sales Manager to ${employee.fullName}`);
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : "Could not update Sales Manager");
+        toast.error(error instanceof Error ? error.message : "Could not submit Sales Manager change request");
       } finally {
         setSmSaving(false);
       }
@@ -529,6 +577,33 @@ export function CustomerDetailPage() {
     return p.health === "red";
   });
 
+  const refreshClientAndProjects = (editedSubVentureName?: string) => {
+    Promise.all([
+      fetchClient(client.id),
+      fetchProjects({ clientId: client.id, perPage: 500 }),
+      fetchClientManagerChangeRequests(client.id).catch(() => [] as ApiManagerChangeRequest[]),
+    ])
+      .then(([fresh, projectsPage, changeReqs]) => {
+        if (fresh) setClient(mapApiClient(fresh));
+        setClientProjects((projectsPage.items ?? []).map((item) => mapApiProjectToProject(item) as Project));
+        setManagerChangeRequests(changeReqs);
+        if (editedSubVentureName) {
+          setSvFilter(editedSubVentureName);
+          if (locationHash.startsWith("#sv=")) {
+            navigate({
+              to: "/customers/$clientId",
+              params: { clientId },
+              hash: `sv=${encodeURIComponent(editedSubVentureName)}`,
+              replace: true,
+            });
+          }
+        }
+      })
+      .catch(() => {
+        toast.error("Saved, but the profile could not be refreshed.");
+      });
+  };
+
   return (
     <AppShell
       title={client.name}
@@ -653,6 +728,14 @@ export function CustomerDetailPage() {
                 >
                   {emName !== "—" ? emName : "Unassigned"}
                 </div>
+                {pendingEmRequest && (
+                  <div
+                    className="inline-flex max-w-[180px] items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+                    title={`${pendingEmRequest.requestCode} (${pendingEmRequest.status}): Pending HOD approval to change to ${pendingEmRequest.requestedManagerName}`}
+                  >
+                    <span className="truncate">Pending HOD → {pendingEmRequest.requestedManagerName}</span>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -687,6 +770,14 @@ export function CustomerDetailPage() {
                 >
                   {smName !== "—" ? smName : "Unassigned"}
                 </div>
+                {pendingSmRequest && (
+                  <div
+                    className="inline-flex max-w-[180px] items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+                    title={`${pendingSmRequest.requestCode} (${pendingSmRequest.status}): Pending HOD approval to change to ${pendingSmRequest.requestedManagerName}`}
+                  >
+                    <span className="truncate">Pending HOD → {pendingSmRequest.requestedManagerName}</span>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -953,127 +1044,148 @@ export function CustomerDetailPage() {
               </div>
             ) : (
               <div className="min-h-0 flex-1 overflow-auto">
-                <table className="w-full table-fixed text-sm">
-                  <colgroup>
-                    <col className="w-[32%]" />
-                    <col className="w-[10%]" />
-                    <col className="w-[10%]" />
-                    <col className="w-[14%]" />
-                    <col className="w-[14%]" />
-                    <col className="w-[20%]" />
-                  </colgroup>
-                  <thead className="sticky top-0 z-[1]">
-                    <tr className="border-b border-border text-left text-xs font-semibold text-muted-foreground">
-                      <th className="px-4 py-3 font-semibold">Project</th>
-                      <th className="px-3 py-3 font-semibold">Health</th>
-                      <th className="px-3 py-3 font-semibold">Stage</th>
-                      <th className="px-3 py-3 font-semibold">Sub-venture</th>
-                      <th className="px-3 py-3 font-semibold">Progress</th>
-                      <th className="px-3 py-3 font-semibold">PM</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border/70">
-                    {pool.map((p) => {
-                      const assignedPmNames = (p.projectManagers ?? [])
-                        .map((manager) => manager.name?.trim())
-                        .filter((name): name is string => Boolean(name));
-                      const pmName =
-                        assignedPmNames.join(", ") || p.projectManagerName?.trim() || "";
-                      const category =
-                        p.status === "archived"
-                          ? "Archived"
-                          : p.status === "completed"
-                            ? "Completed"
-                            : p.status === "on_hold"
-                              ? "On Hold"
-                              : p.status === "ongoing" && p.progress === 0
-                                ? "New"
-                                : "Ongoing";
-                      const startLabel = p.startDate ? formatDateDMY(p.startDate) : null;
-                      const endLabel = p.endDate ? formatDateDMY(p.endDate) : null;
+                <TooltipProvider delayDuration={120}>
+                  <table className="w-full table-fixed text-sm">
+                    <colgroup>
+                      <col className="w-[40%]" />
+                      <col className="w-[12%]" />
+                      <col className="w-[12%]" />
+                      <col className="w-[14%]" />
+                      <col className="w-[14%]" />
+                      <col className="w-[8%]" />
+                    </colgroup>
+                    <thead className="sticky top-0 z-[1]">
+                      <tr className="border-b border-border text-left text-xs font-semibold text-muted-foreground">
+                        <th className="px-4 py-3 font-semibold">Project</th>
+                        <th className="px-2.5 py-3 font-semibold">Health</th>
+                        <th className="px-2.5 py-3 font-semibold">Stage</th>
+                        <th className="px-3 py-3 font-semibold">Sub-venture</th>
+                        <th className="px-3 py-3 font-semibold">Progress</th>
+                        <th className="px-2 py-3 text-center font-semibold">PM</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border/70">
+                      {pool.map((p) => {
+                        const assignedPmNames = (p.projectManagers ?? [])
+                          .map((manager) => manager.name?.trim())
+                          .filter((name): name is string => Boolean(name));
+                        const pmName =
+                          assignedPmNames.join(", ") || p.projectManagerName?.trim() || "";
+                        const primaryPmName = assignedPmNames[0] || pmName;
+                        const category =
+                          p.status === "archived"
+                            ? "Archived"
+                            : p.status === "completed"
+                              ? "Completed"
+                              : p.status === "on_hold"
+                                ? "On Hold"
+                                : p.status === "ongoing" && p.progress === 0
+                                  ? "New"
+                                  : "Ongoing";
+                        const startLabel = p.startDate ? formatDateDMY(p.startDate) : null;
+                        const endLabel = p.endDate ? formatDateDMY(p.endDate) : null;
 
-                      return (
-                        <tr
-                          key={p.id}
-                          className="group cursor-pointer transition-colors hover:bg-muted/30"
-                          onClick={() =>
-                            navigate({ to: "/projects/$projectId", params: { projectId: p.id } })
-                          }
-                        >
-                          <td className="overflow-hidden px-4 py-3.5 align-middle">
-                            <div className="min-w-0">
-                              <div className="truncate text-[13px] font-semibold tracking-tight text-foreground">
-                                {p.name}
+                        return (
+                          <tr
+                            key={p.id}
+                            className="group cursor-pointer transition-colors hover:bg-muted/30"
+                            onClick={() =>
+                              navigate({ to: "/projects/$projectId", params: { projectId: p.id } })
+                            }
+                          >
+                            <td className="px-4 py-3.5 align-middle">
+                              <div className="min-w-0">
+                                <div className="break-words text-[13px] font-semibold leading-snug tracking-tight text-foreground">
+                                  {p.name}
+                                </div>
+                                <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
+                                  <span className="font-mono tabular-nums">{fmtProjectId(p.id)}</span>
+                                  {(startLabel || endLabel) && (
+                                    <>
+                                      <span className="text-border">·</span>
+                                      <span className="tabular-nums">
+                                        {startLabel ?? "—"} → {endLabel ?? "—"}
+                                      </span>
+                                    </>
+                                  )}
+                                </div>
                               </div>
-                              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
-                                <span className="font-mono tabular-nums">{fmtProjectId(p.id)}</span>
-                                {(startLabel || endLabel) && (
-                                  <>
-                                    <span className="text-border">·</span>
-                                    <span className="tabular-nums">
-                                      {startLabel ?? "—"} → {endLabel ?? "—"}
-                                    </span>
-                                  </>
-                                )}
-                              </div>
-                            </div>
-                          </td>
-                          <td className="overflow-hidden px-3 py-3.5 align-middle">
-                            <HealthPill status={p.health} />
-                          </td>
-                          <td className="overflow-hidden px-3 py-3.5 align-middle">
-                            <span
-                              className={cn(
-                                "inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold",
-                                category === "New" &&
-                                  "border-primary/30 bg-primary/10 text-primary",
-                                category === "Ongoing" && "border-info/30 bg-info/10 text-info",
-                                category === "Completed" &&
-                                  "border-success/30 bg-success/10 text-success",
-                                category === "On Hold" &&
-                                  "border-warning/30 bg-warning/10 text-warning",
-                                category === "Archived" &&
-                                  "border-border bg-muted text-muted-foreground",
-                              )}
-                            >
-                              {category}
-                            </span>
-                          </td>
-                          <td className="overflow-hidden px-3 py-3.5 align-middle">
-                            {p.subVenture ? (
+                            </td>
+                            <td className="overflow-hidden px-2.5 py-3.5 align-middle">
+                              <HealthPill status={p.health} />
+                            </td>
+                            <td className="overflow-hidden px-2.5 py-3.5 align-middle">
                               <span
-                                className="block truncate text-[12px] text-foreground"
-                                title={p.subVenture}
+                                className={cn(
+                                  "inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold",
+                                  category === "New" &&
+                                    "border-primary/30 bg-primary/10 text-primary",
+                                  category === "Ongoing" && "border-info/30 bg-info/10 text-info",
+                                  category === "Completed" &&
+                                    "border-success/30 bg-success/10 text-success",
+                                  category === "On Hold" &&
+                                    "border-warning/30 bg-warning/10 text-warning",
+                                  category === "Archived" &&
+                                    "border-border bg-muted text-muted-foreground",
+                                )}
                               >
-                                {p.subVenture}
+                                {category}
                               </span>
-                            ) : (
-                              <span className="text-[12px] text-muted-foreground">—</span>
-                            )}
-                          </td>
-                          <td className="overflow-hidden px-3 py-3.5 align-middle">
-                            <div className="flex w-full items-center gap-2">
-                              <ProgressBar value={p.progress} className="h-1.5 min-w-0 flex-1" />
-                              <span className="w-8 shrink-0 text-right text-[11px] font-medium tabular-nums text-muted-foreground">
-                                {p.progress}%
-                              </span>
-                            </div>
-                          </td>
-                          <td className="overflow-hidden px-3 py-3.5 align-middle">
-                            {pmName ? (
-                              <div className="flex min-w-0 items-center gap-2">
-                                <AvatarBubble name={pmName} size={22} />
-                                <span className="truncate text-[12px] font-medium">{pmName}</span>
+                            </td>
+                            <td className="overflow-hidden px-3 py-3.5 align-middle">
+                              {p.subVenture ? (
+                                <span
+                                  className="block truncate text-[12px] text-foreground"
+                                  title={p.subVenture}
+                                >
+                                  {p.subVenture}
+                                </span>
+                              ) : (
+                                <span className="text-[12px] text-muted-foreground">—</span>
+                              )}
+                            </td>
+                            <td className="overflow-hidden px-3 py-3.5 align-middle">
+                              <div className="flex w-full items-center gap-2">
+                                <ProgressBar value={p.progress} className="h-1.5 min-w-0 flex-1" />
+                                <span className="w-8 shrink-0 text-right text-[11px] font-medium tabular-nums text-muted-foreground">
+                                  {p.progress}%
+                                </span>
                               </div>
-                            ) : (
-                              <span className="text-[12px] text-muted-foreground">Unassigned</span>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+                            </td>
+                            <td className="px-2 py-3.5 text-center align-middle">
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <span
+                                    className="inline-flex items-center justify-center"
+                                    aria-label={pmName || "Unassigned"}
+                                  >
+                                    {pmName ? (
+                                      <span className="relative inline-flex items-center">
+                                        <AvatarBubble name={primaryPmName} size={26} />
+                                        {assignedPmNames.length > 1 && (
+                                          <span className="-ml-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-card bg-muted px-1 text-[9px] font-semibold text-foreground">
+                                            +{assignedPmNames.length - 1}
+                                          </span>
+                                        )}
+                                      </span>
+                                    ) : (
+                                      <span className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full border border-dashed border-border bg-muted/40 text-muted-foreground">
+                                        <UserRound className="h-3.5 w-3.5" />
+                                      </span>
+                                    )}
+                                  </span>
+                                </TooltipTrigger>
+                                <TooltipContent side="left" className="text-xs font-medium">
+                                  {pmName || "Unassigned"}
+                                </TooltipContent>
+                              </Tooltip>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </TooltipProvider>
               </div>
             )}
           </div>
@@ -1404,13 +1516,7 @@ export function CustomerDetailPage() {
           onClose={() => setEditCustomerOpen(false)}
           onSaved={() => {
             setEditCustomerOpen(false);
-            fetchClient(client.id)
-              .then((fresh) => {
-                if (fresh) setClient(mapApiClient(fresh));
-              })
-              .catch(() => {
-                toast.error("Saved, but the profile could not be refreshed.");
-              });
+            refreshClientAndProjects();
           }}
         />
       )}
@@ -1421,18 +1527,7 @@ export function CustomerDetailPage() {
           onClose={() => setEditSubVentureOpen(false)}
           onSaved={(editedSubVentureName) => {
             setEditSubVentureOpen(false);
-            fetchClient(client.id)
-              .then((fresh) => {
-                if (!fresh) return;
-                const mapped = mapApiClient(fresh);
-                setClient(mapped);
-                if (editedSubVentureName) {
-                  setSvFilter(editedSubVentureName);
-                }
-              })
-              .catch(() => {
-                toast.error("Saved, but the profile could not be refreshed.");
-              });
+            refreshClientAndProjects(editedSubVentureName);
           }}
         />
       )}
@@ -1521,9 +1616,10 @@ export function CustomerDetailPage() {
               <div className="rounded-md bg-info/10 border border-info/20 p-2.5 text-[11px] text-muted-foreground flex items-start gap-2">
                 <Info className="h-4 w-4 text-info shrink-0 mt-0.5" />
                 <span>
-                  After clicking <strong>OK</strong>, the {confirmManagerChange.role} will change and a notification will be sent to{" "}
-                  <strong className="text-foreground">{confirmManagerChange.employee.fullName}</strong> and Resources whose On Floor Role is{" "}
-                  <strong className="text-foreground">Head Of Department</strong>.
+                  After clicking <strong>OK</strong>, an approval request will be sent to all{" "}
+                  <strong className="text-foreground">Head Of Department (HOD)</strong> users in Action Center. The{" "}
+                  {confirmManagerChange.role} will update and notify{" "}
+                  <strong className="text-foreground">{confirmManagerChange.employee.fullName}</strong> once approved by HOD.
                 </span>
               </div>
             </div>

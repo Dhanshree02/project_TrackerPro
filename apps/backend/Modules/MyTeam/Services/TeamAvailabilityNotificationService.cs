@@ -130,7 +130,7 @@ public sealed class TeamAvailabilityNotificationService : ITeamAvailabilityNotif
             if (title.Length > 255) title = title[..255];
 
             var projectName = project?.Name ?? "-";
-            var message = $"Reminder: You have {group.Count()} reportee(s) ({resourceNames}) pending Team Availability and Shift Coverage updates for {date:dd-MMM-yyyy}. Please update them under My Team -> Team Dashboard -> My Reportees.";
+            var message = $"Reminder: You have {group.Count()} reportee(s) ({resourceNames}) pending Team Availability and Shift Coverage updates for {date:dd-MMM-yyyy}. Please update them under My Team -> Team Dashboard -> Direct Reportees.";
 
             notifications.Add(new ActionNotification
             {

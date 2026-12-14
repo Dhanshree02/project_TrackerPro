@@ -141,7 +141,7 @@ function isViewOnlyRow(row?: AccessRow | null, parent?: AccessRow | null | strin
   const isExitSummary = row.kind === "submodule" && row.name.toLowerCase() === "exit summary";
   const isHealthAlerts = pName.toLowerCase() === "health" && row.name.toLowerCase() === "alerts";
   const isHealthEscalations = pName.toLowerCase() === "health" && (row.name.toLowerCase() === "escalations" || row.name.toLowerCase() === "escalation");
-  const isMyTeamTab = row.kind === "tab" && pName.toLowerCase() === "team dashboard" && row.name.toLowerCase() === "my team";
+  const isMyTeamTab = row.kind === "tab" && pName.toLowerCase() === "team dashboard" && (row.name.toLowerCase() === "my team" || row.name.toLowerCase() === "my peers");
   return isEmployeeDetailTab || isExitSummary || isHealthAlerts || isHealthEscalations || isMyTeamTab;
 }
 

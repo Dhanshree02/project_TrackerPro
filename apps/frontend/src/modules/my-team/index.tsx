@@ -26,6 +26,11 @@ import { toast } from "sonner";
 import { fetchMyAssignedProjects } from "@/modules/projects/api/project-issues";
 import { fetchProjects } from "@/modules/projects/api/projects";
 import { requestProjectTeamMemberAllocation } from "@/modules/projects/api/project-team-members";
+import {
+  fetchReportingManagerCatalog,
+  matchesReportingManagerFilter,
+  type ApiMetaOption,
+} from "@/modules/employees/api/employees";
 import { teamDataService, type TeamCalendarPayload } from "./services/teamDataService";
 import {
   attendanceMeta,
@@ -73,8 +78,8 @@ import { ShiftCoverageCard } from "./components/ShiftCoverageCard";
 type Roster = "team" | "reportees" | "all";
 
 const rosterTabs = [
-  { code: "my-team", name: "My Team", scope: "team" },
-  { code: "my-reportees", name: "My Reportees", scope: "reportees" },
+  { code: "my-team", name: "My Peers", scope: "team" },
+  { code: "my-reportees", name: "Direct Reportees", scope: "reportees" },
   { code: "all-employees", name: "All Employees", scope: "all" },
 ] as const satisfies ReadonlyArray<{ code: string; name: string; scope: Roster }>;
 
@@ -91,11 +96,18 @@ function getMemberLiveAllocationStatus(
   if (todayEvent?.type === "leave" || member.employeeStatus === "On Leave") {
     return "On Leave";
   }
-  const hasActiveAllocation =
-    (member.allocationEndDate && member.allocationEndDate >= todayKey) ||
-    Boolean(member.allocations?.some((a) => a.allocationEndDate >= todayKey));
-  if (hasActiveAllocation || member.allocationStatus === "Occupied") {
-    return "Occupied";
+  const activeAllocations = member.allocations?.filter((a) => a.allocationEndDate >= todayKey) ?? [];
+  if (activeAllocations.length > 0) {
+    const hasRegularProject = activeAllocations.some(
+      (a) => a.memberRole !== "ShadowTeam",
+    );
+    return hasRegularProject ? "Occupied" : "Under Shadow";
+  }
+  if (member.allocationEndDate && member.allocationEndDate >= todayKey) {
+    return member.allocationStatus === "Under Shadow" ? "Under Shadow" : "Occupied";
+  }
+  if (member.allocationStatus === "Occupied" || member.allocationStatus === "Under Shadow") {
+    return member.allocationStatus;
   }
   return "Free";
 }
@@ -106,7 +118,7 @@ function billableBucket(status?: string | null): "Billable" | "Non-Billable" {
   return "Non-Billable";
 }
 
-type ToolbarSkip = "department" | "role" | "status" | "type" | "billable";
+type ToolbarSkip = "department" | "role" | "reportingManager" | "status" | "type" | "billable";
 
 /** Keep a dropdown's own choice out of the check so the other values in the list stay selectable. */
 function memberMatchesToolbar(
@@ -116,6 +128,8 @@ function memberMatchesToolbar(
     searchQuery: string;
     deptFilter: string;
     onFloorRoleFilter: string;
+    reportingManagerFilter: string;
+    reportingManagerCatalog: ApiMetaOption[];
     allocStatusFilter: "" | PoolAllocationStatus;
     allocTypeFilter: "" | PoolAllocationType;
     billableFilter: "" | "Billable" | "Non-Billable";
@@ -129,6 +143,18 @@ function memberMatchesToolbar(
       args.skip !== "role" &&
       args.onFloorRoleFilter &&
       normalizeOnFloorRole(member.jobRoleName) !== normalizeOnFloorRole(args.onFloorRoleFilter)
+    ) {
+      return false;
+    }
+    if (
+      args.skip !== "reportingManager" &&
+      args.reportingManagerFilter &&
+      !matchesReportingManagerFilter(
+        member.reportingManagerId,
+        member.reportingManagerName,
+        args.reportingManagerFilter,
+        args.reportingManagerCatalog,
+      )
     ) {
       return false;
     }
@@ -197,6 +223,7 @@ function TeamAllocationStatusBadge({
 }) {
   const styles: Record<PoolAllocationStatus, string> = {
     Occupied: "border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-400",
+    "Under Shadow": "border-violet-500/35 bg-violet-500/12 text-violet-700 dark:text-violet-300",
     Free: "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-400",
     "On Leave": "border-rose-500/35 bg-rose-500/12 text-rose-700 dark:text-rose-400",
   };
@@ -525,6 +552,7 @@ function TeamRequestAllocationModal({
         isTeamLead: false,
         isShadowTeam: isIntern,
         notes: comment.trim() || undefined,
+        requireReportingManagerApproval: true,
       });
       if (created.status === "Approved") {
         toast.success(`${member.name} has been added to ${created.projectName || "the project team"}!`);
@@ -844,9 +872,25 @@ export function MyTeamPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [deptFilter, setDeptFilter] = useState("");
   const [onFloorRoleFilter, setOnFloorRoleFilter] = useState("");
+  const [reportingManagerFilter, setReportingManagerFilter] = useState("");
+  const [reportingManagerCatalog, setReportingManagerCatalog] = useState<ApiMetaOption[]>([]);
   const [allocStatusFilter, setAllocStatusFilter] = useState<"" | PoolAllocationStatus>("");
   const [allocTypeFilter, setAllocTypeFilter] = useState<"" | PoolAllocationType>("");
   const [billableFilter, setBillableFilter] = useState<"" | "Billable" | "Non-Billable">("Billable");
+
+  useEffect(() => {
+    let active = true;
+    fetchReportingManagerCatalog()
+      .then((rows) => {
+        if (active) setReportingManagerCatalog(rows);
+      })
+      .catch(() => {
+        if (active) setReportingManagerCatalog([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const [activeFilter, setActiveFilter] = useState<ActiveFilter>({ kind: "all" });
   const [openCell, setOpenCell] = useState<OpenCell>(null);
@@ -965,6 +1009,8 @@ export function MyTeamPage() {
         searchQuery,
         deptFilter,
         onFloorRoleFilter,
+        reportingManagerFilter,
+        reportingManagerCatalog,
         allocStatusFilter,
         allocTypeFilter,
         billableFilter,
@@ -976,6 +1022,8 @@ export function MyTeamPage() {
       searchQuery,
       deptFilter,
       onFloorRoleFilter,
+      reportingManagerFilter,
+      reportingManagerCatalog,
       allocStatusFilter,
       allocTypeFilter,
       billableFilter,
@@ -1005,13 +1053,21 @@ export function MyTeamPage() {
     [listedBase, matchesListed],
   );
 
+  const reportingManagerOptions = useMemo(
+    () => reportingManagerCatalog.map((rm) => ({ value: rm.id, label: rm.name })),
+    [reportingManagerCatalog],
+  );
+
   const allocStatusOptions = useMemo(() => {
     const present = new Set(
       listedBase
         .filter((member) => matchesListed(member, "status"))
         .map((member) => getMemberLiveAllocationStatus(member, teamSchedule, todayKey)),
     );
-    const order: PoolAllocationStatus[] = roster === "reportees" ? ["Free", "Occupied"] : ["Free", "Occupied", "On Leave"];
+    const order: PoolAllocationStatus[] =
+      roster === "reportees"
+        ? ["Free", "Occupied", "Under Shadow"]
+        : ["Free", "Occupied", "Under Shadow", "On Leave"];
     return order.filter((status) => present.has(status)).map((status) => ({ value: status, label: status }));
   }, [listedBase, matchesListed, teamSchedule, todayKey, roster]);
 
@@ -1053,8 +1109,8 @@ export function MyTeamPage() {
     if (allocTypeFilter && !allocTypeOptions.some((option) => option.value === allocTypeFilter)) {
       setAllocTypeFilter("");
     }
-    if (!billableOptions.some((option) => option.value === billableFilter)) {
-      setBillableFilter("Billable");
+    if (billableFilter && !billableOptions.some((option) => option.value === billableFilter)) {
+      setBillableFilter("");
     }
   }, [
     loading,
@@ -1087,7 +1143,7 @@ export function MyTeamPage() {
 
   useEffect(() => {
     setPage(1);
-  }, [roster, activeFilter, pageSize, searchQuery, deptFilter, onFloorRoleFilter, allocStatusFilter, allocTypeFilter, billableFilter]);
+  }, [roster, activeFilter, pageSize, searchQuery, deptFilter, onFloorRoleFilter, reportingManagerFilter, allocStatusFilter, allocTypeFilter, billableFilter]);
 
   const rosterCache = useRef(new Map<string, TeamCalendarPayload>());
   const rosterInflight = useRef(new Map<string, Promise<TeamCalendarPayload>>());
@@ -1167,6 +1223,7 @@ export function MyTeamPage() {
     if (next === "team") {
       setDeptFilter("");
       setOnFloorRoleFilter("");
+      setReportingManagerFilter("");
       setAllocStatusFilter("");
       setAllocTypeFilter("");
     }
@@ -1516,6 +1573,7 @@ export function MyTeamPage() {
       (roster !== "team" &&
         (deptFilter ||
           onFloorRoleFilter ||
+          reportingManagerFilter ||
           allocStatusFilter ||
           allocTypeFilter ||
           billableFilter !== "Billable")) ||
@@ -1526,6 +1584,7 @@ export function MyTeamPage() {
     setSearchQuery("");
     setDeptFilter("");
     setOnFloorRoleFilter("");
+    setReportingManagerFilter("");
     setAllocStatusFilter("");
     setAllocTypeFilter("");
     setBillableFilter("Billable");
@@ -1677,6 +1736,16 @@ export function MyTeamPage() {
                     />
                   </div>
 
+                  <div className="w-full md:w-52 shrink-0">
+                    <SearchableSelect
+                      value={reportingManagerFilter}
+                      onChange={setReportingManagerFilter}
+                      placeholder="All Reporting Managers"
+                      options={reportingManagerOptions}
+                      className="w-full"
+                    />
+                  </div>
+
                   <div className="w-full md:w-48 shrink-0">
                     <SearchableSelect
                       value={allocStatusFilter}
@@ -1700,8 +1769,12 @@ export function MyTeamPage() {
                   <div className="w-full md:w-44 shrink-0">
                     <SearchableSelect
                       value={billableFilter}
-                      onChange={(value) => setBillableFilter(value as "" | "Billable" | "Non-Billable")}
-                      placeholder="Billable / Non-Billable"
+                      onChange={(value) =>
+                        setBillableFilter(
+                          (!value || value === billableFilter ? "" : value) as "" | "Billable" | "Non-Billable",
+                        )
+                      }
+                      placeholder="All Billability"
                       options={billableOptions}
                       className="w-full"
                     />

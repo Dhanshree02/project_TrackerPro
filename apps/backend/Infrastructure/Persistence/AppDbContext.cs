@@ -39,6 +39,8 @@ public class AppDbContext(
 
     public DbSet<Client> Clients => Set<Client>();
 
+    public DbSet<ClientManagerChangeRequest> ClientManagerChangeRequests => Set<ClientManagerChangeRequest>();
+
     public DbSet<SubVenture> SubVentures => Set<SubVenture>();
 
     public DbSet<ClientAssignment> ClientAssignments => Set<ClientAssignment>();

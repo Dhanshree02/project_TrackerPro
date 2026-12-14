@@ -12,6 +12,7 @@ using PMS.API.Modules.ActionCentre.Services;
 using PMS.API.Modules.Audit.Services;
 using PMS.API.Modules.Auth.Services;
 using PMS.API.Modules.Catalogs.Services;
+using PMS.API.Modules.Customers.Jobs;
 using PMS.API.Modules.Customers.Services;
 using PMS.API.Modules.Dashboard.Services;
 using PMS.API.Modules.ActionCentre.Jobs;
@@ -20,6 +21,7 @@ using PMS.API.Modules.MyTeam.Jobs;
 using PMS.API.Modules.MyTeam.Services;
 using PMS.API.Modules.Timesheets.Jobs;
 using PMS.API.Modules.Timesheets.Services;
+using PMS.API.Modules.Projects.Jobs;
 using PMS.API.Modules.Projects.Services;
 using PMS.API.Modules.Repository.Services;
 using PMS.API.Modules.Resources.Jobs;
@@ -65,6 +67,9 @@ public static class DependencyInjectionExtensions
         // ---- Features (modules) ----
         services.AddScoped<IModuleActivityLogService, ModuleActivityLogService>();
         services.AddHostedService<ModuleActivityLogInitializerHostedService>();
+        services.AddScoped<IClientManagerChangeService, ClientManagerChangeService>();
+        services.AddTransient<ClientManagerChangeReminderJob>();
+        services.AddHostedService<ClientManagerChangeInitializerHostedService>();
         services.AddScoped<IClientService, ClientService>();
         services.AddScoped<IClientBulkImportService, ClientBulkImportService>();
         services.AddScoped<ICatalogService, CatalogService>();
@@ -72,6 +77,7 @@ public static class DependencyInjectionExtensions
         services.AddScoped<IProjectMastersService, ProjectMastersService>();
         services.AddScoped<IResourceMastersService, ResourceMastersService>();
         services.AddScoped<IEmployeeService, EmployeeService>();
+        services.AddHostedService<ReportingManagerInitializerHostedService>();
         services.AddScoped<IOffboardingNotificationService, OffboardingNotificationService>();
         services.AddTransient<EmployeeOffboardingReminderJob>();
         services.AddScoped<IUserService, UserService>();
@@ -90,6 +96,8 @@ public static class DependencyInjectionExtensions
         services.AddScoped<IProjectBulkImportService, ProjectBulkImportService>();
         services.AddScoped<IProjectDraftService, ProjectDraftService>();
         services.AddScoped<IProjectTeamMemberService, ProjectTeamMemberService>();
+        services.AddTransient<ResourceAllocationEodReminderJob>();
+        services.AddHostedService<ResourceAllocationInitializerHostedService>();
         services.AddScoped<IProjectInterviewService, ProjectInterviewService>();
         services.AddScoped<IProjectExtensionRequestService, ProjectExtensionRequestService>();
         services.AddScoped<IProjectServiceEscalationService, ProjectServiceEscalationService>();

@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { Modal } from "@/modules/projects/pages/projects-list-page";
 import { SearchableSelect } from "@/components/creatable-catalog-select";
 import { fetchCountries, fetchCities, fetchIndustries, fetchScreenOptions, screenOptionNames, type CatalogOption, type CityCatalogOption } from "@/lib/api/catalogs";
-import { countryPhoneError } from "@/lib/form-validation";
+import { countryPhoneError, FIELD_MAX } from "@/lib/form-validation";
 import { updateClient, formatCustomerId } from "@/modules/customers/api/clients";
 import type { Client } from "@/lib/domain-models";
 import { cn } from "@/lib/utils";
@@ -57,6 +57,7 @@ export function EditCustomerInfoModal({
   onClose,
   onSaved,
 }: EditCustomerInfoModalProps) {
+  const [customerName, setCustomerName] = useState(client.name || "");
   const [billingMedium, setBillingMedium] = useState(client.billingMedium || "Manual Based");
   const [country, setCountry] = useState(client.country || "");
   const [city, setCity] = useState(client.city || "");
@@ -156,6 +157,11 @@ export function EditCustomerInfoModal({
     e.preventDefault();
     setSubmitted(true);
 
+    const trimmedCustomerName = customerName.trim();
+    if (!trimmedCustomerName) {
+      toast.error("Please enter the customer name.");
+      return;
+    }
     if (!billingMedium.trim()) {
       toast.error("Please select a billing medium.");
       return;
@@ -188,6 +194,7 @@ export function EditCustomerInfoModal({
     setSubmitting(true);
     try {
       await updateClient(client.id, {
+        name: trimmedCustomerName,
         billingMedium: billingMedium.trim(),
         country: country.trim(),
         city: city.trim(),
@@ -217,10 +224,26 @@ export function EditCustomerInfoModal({
       <form onSubmit={handleSubmit} className="space-y-4">
         <div className="rounded-lg border border-border/60 bg-muted/20 px-3 py-2 text-xs text-muted-foreground flex items-center justify-between">
           <span>Customer ID: <strong className="font-mono text-foreground">{client.clientCode || formatCustomerId(client.id)}</strong></span>
-          <span>Customer: <strong className="text-foreground">{client.name}</strong></span>
+          <span>Customer: <strong className="text-foreground">{customerName.trim() || client.name}</strong></span>
         </div>
 
         <div className="grid gap-3 sm:grid-cols-2">
+          {/* Customer Name */}
+          <Field
+            label="Customer Name"
+            required
+            error={submitted && !customerName.trim() ? "Customer name is required" : undefined}
+            className="sm:col-span-2"
+          >
+            <input
+              className={fieldInputCls(inputCls, submitted && !customerName.trim())}
+              value={customerName}
+              maxLength={FIELD_MAX.clientName}
+              placeholder="Enter customer name"
+              onChange={(e) => setCustomerName(e.target.value.slice(0, FIELD_MAX.clientName))}
+            />
+          </Field>
+
           {/* Billing Medium */}
           <Field
             label="Billing Medium"

@@ -55,6 +55,7 @@ export interface CreateProjectTeamMemberPayload {
   resourceType: string;
   isShadowTeam?: boolean;
   notes?: string;
+  requireReportingManagerApproval?: boolean;
 }
 
 export interface UpdateProjectTeamMemberPayload {

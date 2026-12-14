@@ -439,11 +439,10 @@ public sealed class MyTeamService(
         var isOnLeave = string.Equals(todayAttendance, "leave", StringComparison.OrdinalIgnoreCase)
             || string.Equals(employee.Status, "On Leave", StringComparison.OrdinalIgnoreCase);
 
-        var allocationStatus = isOnLeave
-            ? "On Leave"
-            : activeAlloc is not null
-                ? "Occupied"
-                : "Free";
+        var allocationStatus = PMS.API.Modules.Projects.Models.ProjectMemberRoles.ResolveAllocationStatus(
+            isOnLeave,
+            workingAllocations,
+            today);
 
         string? allocationType = null;
         if (activeAlloc is not null && !string.IsNullOrWhiteSpace(activeAlloc.ResourceType))
@@ -481,7 +480,8 @@ public sealed class MyTeamService(
             activeAlloc?.AllocationStartDate,
             activeAlloc?.AllocationEndDate,
             activeAlloc?.Project?.Name,
-            allocDtos);
+            allocDtos,
+            employee.ReportingManagerId);
     }
 
     private static TeamMemberScheduleDto MapSchedule(

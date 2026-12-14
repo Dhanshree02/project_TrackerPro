@@ -71,4 +71,36 @@ public static class ProjectMemberRoles
 
     public static bool IsResource(string? role) =>
         role is ProjectTeam or ShadowTeam;
+
+    public static string ResolveAllocationStatus(
+        bool isOnLeave,
+        IEnumerable<ProjectTeamMember>? allocations,
+        DateOnly today)
+    {
+        if (isOnLeave) return "On Leave";
+
+        var activeWorking = allocations?
+            .Where(a => a.IsCurrentlyWorking && a.AllocationEndDate >= today)
+            .ToList();
+
+        if (activeWorking is null || activeWorking.Count == 0)
+        {
+            return "Free";
+        }
+
+        var hasRegularAllocation = activeWorking.Any(a =>
+            !a.IsShadowTeam &&
+            !string.Equals(a.MemberRole, ShadowTeam, StringComparison.OrdinalIgnoreCase));
+
+        if (hasRegularAllocation)
+        {
+            return "Occupied";
+        }
+
+        var hasShadowAllocation = activeWorking.Any(a =>
+            a.IsShadowTeam ||
+            string.Equals(a.MemberRole, ShadowTeam, StringComparison.OrdinalIgnoreCase));
+
+        return hasShadowAllocation ? "Under Shadow" : "Free";
+    }
 }

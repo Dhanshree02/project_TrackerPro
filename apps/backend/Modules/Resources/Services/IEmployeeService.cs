@@ -57,6 +57,8 @@ public interface IEmployeeService
         string? excludeEmployeeCode = null,
         CancellationToken ct = default);
 
+    Task<IReadOnlyList<MetaOptionDto>> GetReportingManagerCatalogAsync(CancellationToken ct = default);
+
     Task<ReportingManagerEligibilityDto> GetReportingManagerEligibilityAsync(
         Guid? departmentId,
         Guid? designationId,

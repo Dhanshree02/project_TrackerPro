@@ -32,7 +32,8 @@ public sealed record TeamMemberDto(
     DateOnly? AllocationStartDate = null,
     DateOnly? AllocationEndDate = null,
     string? AllocatedProjectName = null,
-    IReadOnlyList<TeamMemberAllocationDto>? Allocations = null);
+    IReadOnlyList<TeamMemberAllocationDto>? Allocations = null,
+    Guid? ReportingManagerId = null);
 
 public sealed record TeamMemberAllocationDto(
     Guid ProjectId,

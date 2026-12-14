@@ -145,7 +145,7 @@ public static class ModuleCatalogSync
         ("approvals", "Approvals", 20, "action-centre", null, null),
         ("alerts", "Alerts", 30, "action-centre", null, null),
         ("notifications", "Notifications", 40, "action-centre", null, null),
-        ("my-reportees", "My Reportees", 10, null, "team-dashboard", null),
+        ("my-reportees", "Direct Reportees", 10, null, "team-dashboard", null),
         ("all-employees", "All Employees", 20, null, "team-dashboard", null),
     ];
 

@@ -850,10 +850,12 @@ public sealed class ProjectTeamMemberService(
             : (!string.IsNullOrWhiteSpace(currentUser.Name) ? currentUser.Name : "Project Manager");
 
         // If the selected resource reports directly to the requester, they are already on the requester's team:
-        // add immediately with no SPM / HOD / PMO approval needed, and notify PMO for visibility only.
-        var isDirectReportOfRequester = requesterId.HasValue
-            && employee.ReportingManagerId.HasValue
-            && employee.ReportingManagerId.Value == requesterId.Value;
+        // add immediately with no SPM / HOD / PMO approval needed, unless RequireReportingManagerApproval is set
+        // (e.g. requests initiated from My Team -> Team Dashboard -> Request Allocation).
+        var isDirectReportOfRequester = ShouldTreatAsDirectReportImmediateApproval(
+            request.RequireReportingManagerApproval,
+            requesterId,
+            employee.ReportingManagerId);
 
         const bool requiresPmo = false;
         Guid? approverId;
@@ -954,8 +956,11 @@ public sealed class ProjectTeamMemberService(
             entity.IsShadowTeam = isShadow;
             entity.RequiresPmoApproval = requiresPmo;
             entity.Status = initialStatus;
+            entity.RequestedByEmployeeId = requesterId;
+            entity.RequestedByName = requesterName;
             entity.ApproverEmployeeId = approverId;
             entity.ApproverName = approverName;
+            entity.LastEodReminderSentAtUtc = isDirectReportOfRequester ? entity.LastEodReminderSentAtUtc : null;
             entity.UpdatedAtUtc = DateTime.UtcNow;
             if (initialComment != null)
                 entity.CommentsJson = AppendHistory(entity.CommentsJson, initialComment);
@@ -1476,7 +1481,7 @@ public sealed class ProjectTeamMemberService(
         project ??= await db.Projects.Include(p => p.Client).FirstOrDefaultAsync(p => p.Id == projId, ct);
         if (project?.Client == null && project?.ClientId != null && project.ClientId != Guid.Empty)
         {
-            project.Client = await db.Clients.FirstOrDefaultAsync(c => c.Id == project.ClientId, ct);
+            project.Client = await db.Clients.FirstOrDefaultAsync(c => c.Id == project.ClientId && c.DeletedAtUtc == null, ct);
         }
 
         // 1. Assigned Project Manager(s)
@@ -1491,6 +1496,17 @@ public sealed class ProjectTeamMemberService(
             .Select(tm => tm.EmployeeId)
             .ToListAsync(ct);
         foreach (var id in pmTeamMembers) recipientIds.Add(id);
+
+        // 1b. Assigned Senior Project Manager(s)
+        var spmTeamMembers = await db.ProjectTeamMembers
+            .AsNoTracking()
+            .Where(tm => tm.ProjectId == projId && tm.DeletedAtUtc == null &&
+                         (tm.MemberRole == ProjectMemberRoles.SeniorProjectManager ||
+                          tm.MemberRole == "SPM" ||
+                          tm.MemberRole == "Senior Project Manager"))
+            .Select(tm => tm.EmployeeId)
+            .ToListAsync(ct);
+        foreach (var id in spmTeamMembers) recipientIds.Add(id);
 
         // 2. Assigned Engagement Manager(s) of the project (You can see him into the WBS)
         if (project?.EngagementManagerId.HasValue == true && project.EngagementManagerId.Value != Guid.Empty)
@@ -2127,6 +2143,170 @@ public sealed class ProjectTeamMemberService(
             tasks,
             projectsList
         );
+    }
+
+    public async Task<int> ProcessPendingAllocationEodRemindersAsync(
+        DateTime? utcNow = null,
+        CancellationToken ct = default)
+    {
+        var nowUtc = utcNow ?? DateTime.UtcNow;
+        var ist = ResolveIstTimeZone();
+        var todayIst = TimeZoneInfo.ConvertTimeFromUtc(nowUtc, ist).Date;
+
+        var pendingRequests = await db.ProjectResourceAllocationRequests
+            .Include(r => r.Project)
+            .Include(r => r.Employee)
+            .Where(r => r.DeletedAtUtc == null && r.Status == "Pending" && r.CreatedAtUtc <= nowUtc)
+            .OrderBy(r => r.CreatedAtUtc)
+            .ToListAsync(ct);
+
+        if (pendingRequests.Count == 0)
+        {
+            return 0;
+        }
+
+        var activeEmployeeIds = await db.Employees
+            .AsNoTracking()
+            .Where(e => e.DeletedAtUtc == null)
+            .Select(e => e.Id)
+            .ToHashSetAsync(ct);
+
+        var createdNotifs = new List<ActionNotification>();
+        var remindedCount = 0;
+
+        foreach (var req in pendingRequests)
+        {
+            if (!ShouldSendAllocationEodReminder(req.Status, req.CreatedAtUtc, req.LastEodReminderSentAtUtc, nowUtc, ist))
+            {
+                continue;
+            }
+
+            var targetApproverId = req.ApproverEmployeeId.HasValue && req.ApproverEmployeeId.Value != Guid.Empty
+                ? req.ApproverEmployeeId.Value
+                : (req.Employee?.ReportingManagerId ?? Guid.Empty);
+
+            if (targetApproverId == Guid.Empty || !activeEmployeeIds.Contains(targetApproverId))
+            {
+                continue;
+            }
+
+            var projName = req.Project?.Name ?? "Project";
+            var candidateName = req.Employee != null ? FullName(req.Employee) : "Resource";
+            var approverLabel = !string.IsNullOrWhiteSpace(req.ApproverName) ? req.ApproverName! : "Reporting Manager";
+            var allocTaskCode = $"ALLOC-{req.Id.ToString()[..8].ToUpper()}";
+            var durationStr = $"{req.AllocationStartDate:dd/MM/yyyy} to {req.AllocationEndDate:dd/MM/yyyy}";
+            var requesterDisplay = !string.IsNullOrWhiteSpace(req.RequestedByName) ? req.RequestedByName! : "Requester";
+
+            var notif = new ActionNotification
+            {
+                Id = Guid.NewGuid(),
+                RecipientEmployeeId = targetApproverId,
+                ProjectId = req.ProjectId,
+                ProjectCode = req.Project?.ProjectCode,
+                ProjectName = projName,
+                Title = $"EOD Reminder: Resource allocation approval pending for {candidateName} ({projName})",
+                Type = "Resource Allocation Reminder",
+                Priority = "High",
+                Status = "Pending",
+                Unread = true,
+                RaisedByEmployeeId = req.RequestedByEmployeeId,
+                RaisedByName = "System / EOD Reminder",
+                RelatedTask = allocTaskCode,
+                CreatedAtUtc = nowUtc,
+                HistoryJson = JsonSerializer.Serialize(new[]
+                {
+                    new
+                    {
+                        action = $"EOD Reminder: Resource allocation request for {candidateName} ({req.ResourceType}, {req.Billability}, Duration: {durationStr}) on {projName} (requested by {requesterDisplay}) is still Pending. Please approve or reject it in Action Center.",
+                        date = TimeZoneInfo.ConvertTimeFromUtc(nowUtc, ist).ToString("yyyy-MM-dd"),
+                        time = TimeZoneInfo.ConvertTimeFromUtc(nowUtc, ist).ToString("HH:mm:ss"),
+                        by = "System / EOD Reminder",
+                        status = "Pending"
+                    }
+                })
+            };
+
+            db.ActionNotifications.Add(notif);
+            createdNotifs.Add(notif);
+
+            if (!req.ApproverEmployeeId.HasValue || req.ApproverEmployeeId.Value == Guid.Empty)
+            {
+                req.ApproverEmployeeId = targetApproverId;
+            }
+            req.LastEodReminderSentAtUtc = nowUtc;
+            req.UpdatedAtUtc = nowUtc;
+            req.HistoryJson = AppendHistory(req.HistoryJson, new
+            {
+                status = req.Status,
+                at = nowUtc.ToString("o"),
+                updatedBy = "System / EOD Reminder",
+                comment = $"EOD reminder sent to {approverLabel} for pending status ({todayIst:dd-MM-yyyy})."
+            });
+
+            remindedCount++;
+        }
+
+        if (remindedCount > 0)
+        {
+            await db.SaveChangesAsync(ct);
+            TrySyncNotificationsToOtherDatabase(createdNotifs);
+        }
+
+        return remindedCount;
+    }
+
+    internal static bool ShouldTreatAsDirectReportImmediateApproval(
+        bool requireReportingManagerApproval,
+        Guid? requesterId,
+        Guid? reportingManagerId)
+        => !requireReportingManagerApproval
+           && requesterId.HasValue
+           && reportingManagerId.HasValue
+           && reportingManagerId.Value == requesterId.Value;
+
+    internal static bool ShouldSendAllocationEodReminder(
+        string? status,
+        DateTime createdAtUtc,
+        DateTime? lastEodReminderSentAtUtc,
+        DateTime nowUtc,
+        TimeZoneInfo? timeZone = null)
+    {
+        if (!string.Equals(status?.Trim(), "Pending", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (createdAtUtc > nowUtc)
+        {
+            return false;
+        }
+
+        var tz = timeZone ?? ResolveIstTimeZone();
+        var todayLocal = TimeZoneInfo.ConvertTimeFromUtc(nowUtc, tz).Date;
+
+        if (lastEodReminderSentAtUtc.HasValue)
+        {
+            var lastSentLocalDate = TimeZoneInfo.ConvertTimeFromUtc(lastEodReminderSentAtUtc.Value, tz).Date;
+            if (lastSentLocalDate >= todayLocal)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static TimeZoneInfo ResolveIstTimeZone()
+    {
+        try { return TimeZoneInfo.FindSystemTimeZoneById("Asia/Kolkata"); }
+        catch
+        {
+            try { return TimeZoneInfo.FindSystemTimeZoneById("India Standard Time"); }
+            catch
+            {
+                return TimeZoneInfo.CreateCustomTimeZone("IST", TimeSpan.FromHours(5.5), "India Standard Time", "IST");
+            }
+        }
     }
 
 }

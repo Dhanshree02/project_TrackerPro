@@ -110,6 +110,7 @@ public sealed class EmployeeService(
                 e.WorkEmail,
                 Department = e.Department != null ? e.Department.Name : null,
                 Designation = e.Designation != null ? e.Designation.Name : null,
+                e.ReportingManagerId,
                 ReportingManagerName = e.ReportingManager != null
                     ? e.ReportingManager.FirstName + " " + e.ReportingManager.LastName
                     : null,
@@ -197,7 +198,8 @@ public sealed class EmployeeService(
             e.ClientEngManagerMapping,
             e.Floor != null ? e.Floor.Name : null,
             e.Floor != null ? e.Floor.Name : null,
-            e.Floor != null ? e.Floor.Id : null)).ToList();
+            e.Floor != null ? e.Floor.Id : null,
+            ReportingManagerId: e.ReportingManagerId)).ToList();
 
         if (items.Count > 0)
         {
@@ -221,7 +223,7 @@ public sealed class EmployeeService(
                     && m.AllocationEndDate >= todayIst)
                 .ToListAsync(ct);
 
-            var allocationByEmp = activeAllocations
+            var allocationsByEmp = activeAllocations
                 .GroupBy(m => m.EmployeeId)
                 .ToDictionary(
                     g => g.Key,
@@ -230,21 +232,21 @@ public sealed class EmployeeService(
                         .ThenBy(m => m.AllocationStartDate <= todayIst ? 0 : 1)
                         .ThenByDescending(m => m.AllocationEndDate)
                         .ThenByDescending(m => m.CreatedAtUtc)
-                        .First());
+                        .ToList());
 
             items = items.Select(item =>
             {
                 attendanceByEmp.TryGetValue(item.Id, out var todayAttendance);
-                allocationByEmp.TryGetValue(item.Id, out var alloc);
+                allocationsByEmp.TryGetValue(item.Id, out var empAllocs);
+                var alloc = empAllocs?.FirstOrDefault(a => a.IsCurrentlyWorking) ?? empAllocs?.FirstOrDefault();
 
                 var isOnLeave = string.Equals(todayAttendance, "leave", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(item.Status, "On Leave", StringComparison.OrdinalIgnoreCase);
 
-                var allocationStatus = isOnLeave
-                    ? "On Leave"
-                    : alloc is not null
-                        ? "Occupied"
-                        : "Free";
+                var allocationStatus = PMS.API.Modules.Projects.Models.ProjectMemberRoles.ResolveAllocationStatus(
+                    isOnLeave,
+                    empAllocs,
+                    todayIst);
 
                 string? allocationType = null;
                 if (alloc is not null && !string.IsNullOrWhiteSpace(alloc.ResourceType))
@@ -460,6 +462,7 @@ public sealed class EmployeeService(
 
         await ApplyCatalogNamesAsync(entity, ct);
         await OrgRoleMatrixSync.AssignEmployeeSubDepartmentAsync(db, entity, ct);
+        await ReportingManagerCatalogSync.EnsureEntryForEmployeeAsync(db, entity.ReportingManagerId, ct);
 
         db.Employees.Add(entity);
         var (performerEmail, performerName) = GetCurrentPerformer();
@@ -1127,6 +1130,7 @@ public sealed class EmployeeService(
         await EmployeeIdentityGuard.EnsureUniqueAsync(db, EmployeeIdentityGuard.FromEntity(entity), entity.Id, ct);
         await ApplyCatalogNamesAsync(entity, ct);
         await OrgRoleMatrixSync.AssignEmployeeSubDepartmentAsync(db, entity, ct);
+        await ReportingManagerCatalogSync.EnsureEntryForEmployeeAsync(db, entity.ReportingManagerId, ct);
         try
         {
             await db.SaveChangesAsync(ct);
@@ -1547,6 +1551,34 @@ public sealed class EmployeeService(
                 (e.FirstName + " " + e.LastName).Trim() + " (" + e.EmployeeCode + ")",
                 null))
             .ToListAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<MetaOptionDto>> GetReportingManagerCatalogAsync(CancellationToken ct = default)
+    {
+        var anyExisting = await db.ReportingManagers
+            .AsNoTracking()
+            .AnyAsync(m => m.IsActive && m.DeletedAtUtc == null, ct);
+
+        if (!anyExisting)
+        {
+            await ReportingManagerCatalogSync.SyncFromAssignedEmployeesAsync(db, ct);
+        }
+
+        var rows = await db.ReportingManagers
+            .AsNoTracking()
+            .Where(m => m.IsActive && m.DeletedAtUtc == null)
+            .OrderBy(m => m.SortOrder)
+            .ThenBy(m => m.Name)
+            .Select(m => new { m.Id, m.Code, m.Name, m.EmployeeId })
+            .ToListAsync(ct);
+
+        return rows
+            .Select(m => new MetaOptionDto(
+                m.EmployeeId ?? m.Id,
+                m.Code,
+                m.Name,
+                m.Id))
+            .ToList();
     }
 
     public Task<ReportingManagerEligibilityDto> GetReportingManagerEligibilityAsync(

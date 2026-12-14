@@ -319,3 +319,65 @@ export function getSubVentureKycUrl(clientId: string, subVentureId: string): str
 export function getSubVentureKycDownloadUrl(clientId: string, subVentureId: string): string {
   return `${API_BASE}/api/v1/clients/${clientId}/subventures/${subVentureId}/kyc?download=true`;
 }
+
+export interface ApiManagerChangeRequest {
+  id: string;
+  requestCode: string;
+  clientId: string;
+  clientName: string;
+  clientCode?: string | null;
+  managerRole: "Engagement Manager" | "Sales Manager" | string;
+  previousManagerName?: string | null;
+  previousManagerId?: string | null;
+  requestedManagerName: string;
+  requestedManagerId?: string | null;
+  status: string;
+  requestedByEmployeeId?: string | null;
+  requestedByName: string;
+  reviewedByEmployeeId?: string | null;
+  reviewedByName?: string | null;
+  reviewedAtUtc?: string | null;
+  reviewComment?: string | null;
+  lastEodReminderSentAtUtc?: string | null;
+  commentsJson?: string;
+  historyJson?: string;
+  createdAtUtc: string;
+}
+
+export async function fetchClientManagerChangeRequests(
+  clientId: string,
+): Promise<ApiManagerChangeRequest[]> {
+  return (await apiFetch<ApiManagerChangeRequest[]>(`/api/v1/clients/${clientId}/manager-change-requests`)) ?? [];
+}
+
+export async function requestClientManagerChange(
+  clientId: string,
+  input: {
+    managerRole: "Engagement Manager" | "Sales Manager";
+    requestedManagerName: string;
+    requestedManagerId?: string | null;
+    comment?: string;
+  },
+): Promise<ApiManagerChangeRequest> {
+  return apiFetch<ApiManagerChangeRequest>(`/api/v1/clients/${clientId}/manager-change-requests`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function fetchPendingManagerChangeApprovals(): Promise<ApiManagerChangeRequest[]> {
+  return (await apiFetch<ApiManagerChangeRequest[]>("/api/v1/action-centre/manager-change-approvals")) ?? [];
+}
+
+export async function takeManagerChangeApprovalAction(
+  identifier: string,
+  input: { status: string; comment: string },
+): Promise<ApiManagerChangeRequest> {
+  return apiFetch<ApiManagerChangeRequest>(
+    `/api/v1/action-centre/manager-change-approvals/${encodeURIComponent(identifier)}/action`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}

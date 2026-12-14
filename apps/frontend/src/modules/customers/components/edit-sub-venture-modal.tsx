@@ -10,7 +10,7 @@ import {
   fetchContactDesignations,
   type CatalogOption,
 } from "@/lib/api/catalogs";
-import { countryPhoneError, emailError } from "@/lib/form-validation";
+import { countryPhoneError, emailError, FIELD_MAX } from "@/lib/form-validation";
 import {
   updateClient,
   uploadSubVentureKyc,
@@ -93,6 +93,7 @@ export function EditSubVentureModal({
   );
 
   // Form state for currently active subventure
+  const [svName, setSvName] = useState("");
   const [contacts, setContacts] = useState<ContactItem[]>([]);
   const [notes, setNotes] = useState("");
   const [newKycFile, setNewKycFile] = useState<File | null>(null);
@@ -152,6 +153,7 @@ export function EditSubVentureModal({
       });
     }
 
+    setSvName(activeSv.name || "");
     setContacts(svContacts);
     setNotes(activeSv.notes || "");
     setNewKycFile(null);
@@ -203,6 +205,15 @@ export function EditSubVentureModal({
   };
 
   // Validation
+  const duplicateSvName = Boolean(
+    activeSv &&
+      svName.trim() &&
+      subVentures.some(
+        (sv) =>
+          sv.id !== activeSv.id &&
+          sv.name.trim().toLowerCase() === svName.trim().toLowerCase(),
+      ),
+  );
   const hasKycDoc = Boolean(newKycFile || existingKycName || activeSv?.kycDocumentPath);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -211,6 +222,16 @@ export function EditSubVentureModal({
 
     if (!activeSv) {
       toast.error("Please select a sub-venture.");
+      return;
+    }
+
+    const trimmedSvName = svName.trim();
+    if (!trimmedSvName) {
+      toast.error("Sub-venture Name is required.");
+      return;
+    }
+    if (duplicateSvName) {
+      toast.error("Another sub-venture already uses this name.");
       return;
     }
 
@@ -288,7 +309,7 @@ export function EditSubVentureModal({
         if (sv.id === activeSv.id) {
           return {
             id: sv.id,
-            name: sv.name,
+            name: trimmedSvName,
             subVentureCode: sv.subVentureCode,
             contacts: validContacts,
             notes: notes.trim() || undefined,
@@ -326,7 +347,7 @@ export function EditSubVentureModal({
       }
 
       toast.success("Sub-venture information updated successfully");
-      onSaved(activeSv.name);
+      onSaved(trimmedSvName);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to update sub-venture information");
     } finally {
@@ -386,6 +407,32 @@ export function EditSubVentureModal({
             </div>
           ) : (
             <div className="space-y-5">
+              {/* ── 0. Sub-venture Name Section ── */}
+              <div className="rounded-xl border border-border bg-card/60 p-3.5">
+                <Field
+                  label="Sub-venture Name"
+                  required
+                  error={
+                    submitted && !svName.trim()
+                      ? "Sub-venture Name is required"
+                      : duplicateSvName
+                        ? "Another sub-venture already uses this name"
+                        : undefined
+                  }
+                >
+                  <input
+                    className={fieldInputCls(
+                      inputCls,
+                      (submitted && !svName.trim()) || duplicateSvName,
+                    )}
+                    value={svName}
+                    maxLength={FIELD_MAX.subVentureName}
+                    placeholder="Enter sub-venture name"
+                    onChange={(e) => setSvName(e.target.value.slice(0, FIELD_MAX.subVentureName))}
+                  />
+                </Field>
+              </div>
+
               {/* ── 1. Contact Persons Section ── */}
               <div className="space-y-3">
                 <div className="flex items-center justify-between border-b border-border pb-2">
@@ -394,7 +441,7 @@ export function EditSubVentureModal({
                       Contact Persons ({contacts.length})
                     </h4>
                     <p className="text-[11px] text-muted-foreground">
-                      Authorized representatives for {activeSv.name}
+                      Authorized representatives for {svName.trim() || activeSv.name}
                     </p>
                   </div>
                   <button
@@ -669,7 +716,7 @@ export function EditSubVentureModal({
                     className={cn(inputCls, "h-auto py-2")}
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
-                    placeholder={`Onboarding or operational notes for ${activeSv.name}…`}
+                    placeholder={`Onboarding or operational notes for ${svName.trim() || activeSv.name}…`}
                   />
                   <p className="text-right text-[10px] tabular-nums text-muted-foreground">
                     {notes.length}/2000

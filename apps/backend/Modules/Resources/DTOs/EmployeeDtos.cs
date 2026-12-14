@@ -50,7 +50,8 @@ public sealed record EmployeeListItemDto(
     string? AllocationType = null,
     DateOnly? AllocationStartDate = null,
     DateOnly? AllocationEndDate = null,
-    string? AllocatedProjectName = null);
+    string? AllocatedProjectName = null,
+    Guid? ReportingManagerId = null);
 
 public sealed record EmployeeDetailDto(
     Guid Id,

@@ -21,7 +21,7 @@ export type SelectableAttendanceType = "onsite" | "wfh" | "leave" | "clear";
 
 export type ShiftType = "Morning" | "Afternoon" | "Night" | "General";
 
-export type PoolAllocationStatus = "Occupied" | "Free" | "On Leave";
+export type PoolAllocationStatus = "Occupied" | "Under Shadow" | "Free" | "On Leave";
 export type PoolAllocationType = "Dedicated" | "Shared";
 
 export type TeamMemberProjectAllocation = {
@@ -49,6 +49,7 @@ export type TeamMember = {
   /** False on the All Employees tab when this person does not report to the signed-in user. */
   directReport?: boolean;
   employeeCode?: string;
+  reportingManagerId?: string;
   reportingManagerName?: string;
   employeeStatus?: string;
   allocationStatus?: PoolAllocationStatus;

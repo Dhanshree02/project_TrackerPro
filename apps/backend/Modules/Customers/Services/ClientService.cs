@@ -19,7 +19,8 @@ public sealed class ClientService(
     ICurrentUserService currentUser,
     PMS.API.Modules.ActionCentre.Services.IActionNotificationService notificationService,
     IPortfolioAccessService portfolio,
-    IModuleActivityLogService? activityLogs = null) : IClientService
+    IModuleActivityLogService? activityLogs = null,
+    IClientManagerChangeService? managerChangeService = null) : IClientService
 {
     public async Task<PagedResult<ClientDto>> GetClientsAsync(
         int page,
@@ -191,6 +192,7 @@ public sealed class ClientService(
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
 
+        var previousClientName = client.Name;
         var previousEm = client.EngagementManager;
         var previousEmId = client.EngagementManagerId;
         var previousSm = client.SalesManager;
@@ -203,8 +205,16 @@ public sealed class ClientService(
         if (request.Name is not null)
         {
             var trimmedName = request.Name.Trim();
+            if (string.IsNullOrWhiteSpace(trimmedName))
+                throw new ConflictException("Customer name is required.");
+
             if (!string.Equals(client.Name, trimmedName, StringComparison.Ordinal))
             {
+                var duplicateName = await db.Clients.AnyAsync(
+                    c => c.Id != client.Id && c.Name.ToLower() == trimmedName.ToLower(), ct);
+                if (duplicateName)
+                    throw new ConflictException($"A customer named '{trimmedName}' already exists.");
+
                 client.Name = trimmedName;
                 client.Logo = Client.LogoFromName(client.Name);
                 clientProfileChanged = true;
@@ -259,14 +269,23 @@ public sealed class ClientService(
             }
         }
 
+        string? pendingEmChange = null;
+        string? pendingSmChange = null;
         if (request.EngagementManager is not null)
         {
             var normalizedEm = NormalizeManagerName(request.EngagementManager);
             if (!string.Equals(previousEm, normalizedEm, StringComparison.OrdinalIgnoreCase))
             {
-                client.EngagementManager = normalizedEm;
-                client.EngagementManagerId = await ResolveEngagementManagerIdAsync(request.EngagementManager, ct);
-                emChanged = true;
+                if (managerChangeService is not null && !string.IsNullOrWhiteSpace(normalizedEm))
+                {
+                    pendingEmChange = normalizedEm;
+                }
+                else
+                {
+                    client.EngagementManager = normalizedEm;
+                    client.EngagementManagerId = await ResolveEngagementManagerIdAsync(request.EngagementManager, ct);
+                    emChanged = true;
+                }
             }
         }
         if (request.SalesManager is not null)
@@ -274,9 +293,16 @@ public sealed class ClientService(
             var normalizedSm = NormalizeManagerName(request.SalesManager);
             if (!string.Equals(previousSm, normalizedSm, StringComparison.OrdinalIgnoreCase))
             {
-                client.SalesManager = normalizedSm;
-                client.SalesManagerId = await ResolveSalesManagerIdAsync(request.SalesManager, ct);
-                smChanged = true;
+                if (managerChangeService is not null && !string.IsNullOrWhiteSpace(normalizedSm))
+                {
+                    pendingSmChange = normalizedSm;
+                }
+                else
+                {
+                    client.SalesManager = normalizedSm;
+                    client.SalesManagerId = await ResolveSalesManagerIdAsync(request.SalesManager, ct);
+                    smChanged = true;
+                }
             }
         }
         if (request.ContactName is not null && !string.Equals(client.ContactName, request.ContactName, StringComparison.Ordinal))
@@ -392,11 +418,22 @@ public sealed class ClientService(
 
         var newlyAddedSubVentures = new List<SubVenture>();
         var editedSubVentures = new List<(SubVenture SubVenture, List<string> ChangedFields)>();
+        var renamedSubVentures = new Dictionary<Guid, (string OldName, string NewName)>();
         if (request.SubVentures is not null)
         {
             // The incoming list is the full desired set. An id updates that row, including a rename.
             // A row without an id is matched by name, or added when the name is new.
             var incoming = request.SubVentures;
+            var seenSvNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var svInput in incoming)
+            {
+                var svName = svInput.Name?.Trim() ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(svName))
+                    throw new ConflictException("Sub-venture name is required.");
+                if (!seenSvNames.Add(svName))
+                    throw new ConflictException($"A sub-venture named '{svName}' already exists for this customer.");
+            }
+
             var existing = client.SubVentures.ToList();
 
             bool Kept(SubVenture ex) => incoming.Any(i =>
@@ -434,6 +471,7 @@ public sealed class ClientService(
 
                     if (!string.Equals(match.Name, trimmedName, StringComparison.Ordinal))
                     {
+                        renamedSubVentures[match.Id] = (match.Name, trimmedName);
                         match.Name = trimmedName;
                         svChangedFields.Add("Name");
                     }
@@ -478,12 +516,36 @@ public sealed class ClientService(
         await AssignMissingSubVentureCodesAsync(client.Id, client.SubVentures, ct);
         await db.SaveChangesAsync(ct);
 
+        var renamedProjectCount = await CascadeRenameToProjectsAsync(
+            client,
+            previousClientName,
+            renamedSubVentures,
+            ct);
+
         if (request.SubVentures is not null || request.Contacts is not null)
         {
             await PersistContactsAsync(client, request.Contacts, request.SubVentures, ct);
         }
 
         await tx.CommitAsync(ct);
+
+        if (managerChangeService is not null)
+        {
+            if (pendingEmChange is not null)
+            {
+                await managerChangeService.SubmitChangeRequestAsync(
+                    client.Id,
+                    new CreateManagerChangeRequest("Engagement Manager", pendingEmChange),
+                    ct);
+            }
+            if (pendingSmChange is not null)
+            {
+                await managerChangeService.SubmitChangeRequestAsync(
+                    client.Id,
+                    new CreateManagerChangeRequest("Sales Manager", pendingSmChange),
+                    ct);
+            }
+        }
 
         var updated = await LoadClientGraphAsync(client.Id, ct);
         var clientCodes = await GetAllClientCodesAsync(ct);
@@ -574,6 +636,10 @@ public sealed class ClientService(
             if (newlyAddedSubVentures.Count > 0 || editedSubVentures.Count > 0)
             {
                 summary = $"Updated customer {updated.Name} (added {newlyAddedSubVentures.Count} sub-venture(s), updated {editedSubVentures.Count} sub-venture(s)).";
+            }
+            if (renamedProjectCount > 0)
+            {
+                summary += $" Renamed {renamedProjectCount} project(s).";
             }
 
             await activityLogs.LogAsync(
@@ -1318,6 +1384,272 @@ public sealed class ClientService(
         c.ClientCode ?? clientCode,
         c.GroupSpocPhoneCode,
         c.CreatedByName);
+
+    /// <summary>
+    /// Rewrites an existing project name when its customer and/or sub-venture is renamed,
+    /// preserving the trailing <c>_{Descriptor}_{Count}</c> (or custom) suffix.
+    /// Returns <see langword="null"/> when the project name does not match the old customer/sub-venture naming pattern.
+    /// </summary>
+    public static string? RewriteProjectNameForRename(
+        string? currentProjectName,
+        string oldClientName,
+        string newClientName,
+        string? oldSubVentureName,
+        string? newSubVentureName)
+    {
+        if (string.IsNullOrWhiteSpace(currentProjectName)) return null;
+
+        var current = currentProjectName.Trim();
+        var oldClient = (oldClientName ?? string.Empty).Trim();
+        var newClient = (newClientName ?? string.Empty).Trim();
+        var oldSv = string.IsNullOrWhiteSpace(oldSubVentureName) ? null : oldSubVentureName.Trim();
+        var newSv = string.IsNullOrWhiteSpace(newSubVentureName) ? null : newSubVentureName.Trim();
+
+        var clientChanged = !string.Equals(oldClient, newClient, StringComparison.Ordinal);
+        var svChanged = oldSv is not null && newSv is not null && !string.Equals(oldSv, newSv, StringComparison.Ordinal);
+        if (!clientChanged && !svChanged) return null;
+
+        // 1. Standard "{OldClient}({OldSubVenture})..." prefix
+        if (!string.IsNullOrEmpty(oldClient) && !string.IsNullOrEmpty(oldSv))
+        {
+            var oldPrefix = $"{oldClient}({oldSv})";
+            if (current.StartsWith(oldPrefix, StringComparison.OrdinalIgnoreCase) &&
+                (current.Length == oldPrefix.Length || current[oldPrefix.Length] == '_'))
+            {
+                var nextPrefix = !string.IsNullOrEmpty(newSv) ? $"{newClient}({newSv})" : newClient;
+                return nextPrefix + current[oldPrefix.Length..];
+            }
+        }
+
+        // 2. Sub-venture renamed inside "(OldSubVenture)_..." even if client prefix differed earlier
+        if (svChanged && oldSv is not null && newSv is not null)
+        {
+            var tokenWithUnderscore = $"({oldSv})_";
+            var idx = current.IndexOf(tokenWithUnderscore, StringComparison.OrdinalIgnoreCase);
+            if (idx < 0 && current.EndsWith($"({oldSv})", StringComparison.OrdinalIgnoreCase))
+            {
+                idx = current.Length - $"({oldSv})".Length;
+            }
+
+            if (idx >= 0)
+            {
+                var prefixPart = current[..idx];
+                if (clientChanged && !string.IsNullOrEmpty(oldClient) &&
+                    string.Equals(prefixPart.Trim(), oldClient, StringComparison.OrdinalIgnoreCase))
+                {
+                    prefixPart = newClient;
+                }
+
+                var suffixPart = current[(idx + oldSv.Length + 2)..];
+                return $"{prefixPart}({newSv}){suffixPart}";
+            }
+        }
+
+        // 3. Client renamed on "{OldClient}(...)_..." or "{OldClient}_..."
+        if (clientChanged && !string.IsNullOrEmpty(oldClient))
+        {
+            if (current.StartsWith($"{oldClient}(", StringComparison.OrdinalIgnoreCase) ||
+                current.StartsWith($"{oldClient}_", StringComparison.OrdinalIgnoreCase))
+            {
+                return newClient + current[oldClient.Length..];
+            }
+
+            if (string.Equals(current, oldClient, StringComparison.OrdinalIgnoreCase))
+            {
+                return newClient;
+            }
+        }
+
+        return null;
+    }
+
+    private async Task<int> CascadeRenameToProjectsAsync(
+        Client client,
+        string previousClientName,
+        IReadOnlyDictionary<Guid, (string OldName, string NewName)> renamedSubVentures,
+        CancellationToken ct)
+    {
+        var clientRenamed = !string.Equals(previousClientName, client.Name, StringComparison.Ordinal);
+        if (!clientRenamed && renamedSubVentures.Count == 0)
+            return 0;
+
+        var projects = await db.Projects
+            .Include(p => p.SubVenture)
+            .Where(p => p.ClientId == client.Id)
+            .ToListAsync(ct);
+
+        var renamedProjects = new List<(Guid Id, string ProjectCode, string? WbsId, string OldName, string NewName)>();
+        var now = DateTime.UtcNow;
+
+        foreach (var project in projects)
+        {
+            string? oldSvName = null;
+            string? newSvName = null;
+            if (project.SubVentureId is Guid svId)
+            {
+                if (renamedSubVentures.TryGetValue(svId, out var svPair))
+                {
+                    oldSvName = svPair.OldName;
+                    newSvName = svPair.NewName;
+                }
+                else
+                {
+                    oldSvName = project.SubVenture?.Name;
+                    newSvName = oldSvName;
+                }
+            }
+
+            var rewritten = RewriteProjectNameForRename(
+                project.Name,
+                previousClientName,
+                client.Name,
+                oldSvName,
+                newSvName);
+
+            if (rewritten is null || string.Equals(project.Name, rewritten, StringComparison.Ordinal))
+                continue;
+
+            if (rewritten.Length > 255)
+            {
+                throw new ConflictException(
+                    $"Renaming would make project '{project.ProjectCode}' exceed the 255-character name limit.");
+            }
+
+            renamedProjects.Add((project.Id, project.ProjectCode, project.WbsId, project.Name, rewritten));
+            project.Name = rewritten;
+            project.UpdatedAtUtc = now;
+            project.UpdatedBy = currentUser.UserId;
+        }
+
+        if (renamedProjects.Count > 0)
+        {
+            await db.SaveChangesAsync(ct);
+
+            foreach (var rp in renamedProjects)
+            {
+                await db.ProjectAdditionalRequirements
+                    .Where(r => r.ProjectId == rp.Id)
+                    .ExecuteUpdateAsync(s => s
+                        .SetProperty(r => r.ProjectName, rp.NewName)
+                        .SetProperty(r => r.ClientName, client.Name)
+                        .SetProperty(r => r.UpdatedAtUtc, now), ct);
+
+                await db.ProjectIssues
+                    .Where(i => i.ProjectId == rp.Id)
+                    .ExecuteUpdateAsync(s => s
+                        .SetProperty(i => i.ProjectName, rp.NewName)
+                        .SetProperty(i => i.UpdatedAtUtc, now), ct);
+
+                await db.ProjectServiceEscalations
+                    .Where(e => e.ProjectId == rp.Id)
+                    .ExecuteUpdateAsync(s => s
+                        .SetProperty(e => e.ProjectName, rp.NewName)
+                        .SetProperty(e => e.CustomerName, client.Name)
+                        .SetProperty(e => e.UpdatedAtUtc, now), ct);
+
+                await db.BucketTasks
+                    .Where(b => b.ProjectId == rp.Id)
+                    .ExecuteUpdateAsync(s => s
+                        .SetProperty(b => b.ProjectName, rp.NewName)
+                        .SetProperty(b => b.UpdatedAtUtc, now), ct);
+
+                await db.ActionNotifications
+                    .Where(n => n.ProjectId == rp.Id)
+                    .ExecuteUpdateAsync(s => s
+                        .SetProperty(n => n.ProjectName, rp.NewName)
+                        .SetProperty(n => n.UpdatedAtUtc, now), ct);
+
+                var projectIdStr = rp.Id.ToString();
+                await db.TimesheetEntries
+                    .Where(t =>
+                        t.ProjectName == rp.OldName &&
+                        (t.ProjectKey == projectIdStr ||
+                         t.ProjectKey == rp.ProjectCode ||
+                         (rp.WbsId != null && t.ProjectKey == rp.WbsId)))
+                    .ExecuteUpdateAsync(s => s
+                        .SetProperty(t => t.ProjectName, rp.NewName)
+                        .SetProperty(t => t.UpdatedAtUtc, now), ct);
+            }
+        }
+
+        if (clientRenamed)
+        {
+            await db.ClientManagerChangeRequests
+                .Where(r => r.ClientId == client.Id && r.ClientName != client.Name)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(r => r.ClientName, client.Name)
+                    .SetProperty(r => r.UpdatedAtUtc, now), ct);
+        }
+
+        if (clientRenamed && projects.Count > 0)
+        {
+            var allProjectIds = projects.Select(p => p.Id).ToList();
+            await db.ProjectAdditionalRequirements
+                .Where(r => allProjectIds.Contains(r.ProjectId) && r.ClientName != client.Name)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(r => r.ClientName, client.Name)
+                    .SetProperty(r => r.UpdatedAtUtc, now), ct);
+
+            await db.ProjectServiceEscalations
+                .Where(e => allProjectIds.Contains(e.ProjectId) && e.CustomerName != client.Name)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(e => e.CustomerName, client.Name)
+                    .SetProperty(e => e.UpdatedAtUtc, now), ct);
+        }
+
+        var activeDrafts = await db.ProjectDrafts
+            .Where(d => d.ClientId == client.Id && d.Status == "active")
+            .ToListAsync(ct);
+
+        if (activeDrafts.Count > 0)
+        {
+            var draftChanged = false;
+            foreach (var draft in activeDrafts)
+            {
+                if (clientRenamed && !string.Equals(draft.ClientName, client.Name, StringComparison.Ordinal))
+                {
+                    draft.ClientName = client.Name;
+                    draftChanged = true;
+                }
+
+                string? rewrittenDraftName = null;
+                foreach (var svPair in renamedSubVentures.Values)
+                {
+                    rewrittenDraftName = RewriteProjectNameForRename(
+                        draft.ProjectName,
+                        previousClientName,
+                        client.Name,
+                        svPair.OldName,
+                        svPair.NewName);
+                    if (rewrittenDraftName is not null) break;
+                }
+
+                if (rewrittenDraftName is null && clientRenamed)
+                {
+                    rewrittenDraftName = RewriteProjectNameForRename(
+                        draft.ProjectName,
+                        previousClientName,
+                        client.Name,
+                        null,
+                        null);
+                }
+
+                if (rewrittenDraftName is not null &&
+                    !string.Equals(draft.ProjectName, rewrittenDraftName, StringComparison.Ordinal))
+                {
+                    draft.ProjectName = rewrittenDraftName;
+                    draftChanged = true;
+                }
+            }
+
+            if (draftChanged)
+            {
+                await db.SaveChangesAsync(ct);
+            }
+        }
+
+        return renamedProjects.Count;
+    }
 
     private static DateOnly TodayIst()
     {

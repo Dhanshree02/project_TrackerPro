@@ -16,6 +16,7 @@ export interface ApiEmployeeListItem {
   workEmail: string;
   department?: string | null;
   designation?: string | null;
+  reportingManagerId?: string | null;
   reportingManagerName?: string | null;
   joiningDate?: string | null;
   workLocation?: string | null;
@@ -84,6 +85,7 @@ export interface ApiEmployeeDetail {
   department?: string | null;
   designation?: string | null;
   role?: string | null;
+  reportingManagerId?: string | null;
   reportingManagerId?: string | null;
   reportingManagerName?: string | null;
   businessUnit?: string | null;
@@ -433,6 +435,25 @@ export async function fetchReportingManagerOptions(excludeEmployeeCode?: string)
   return employeesToReportingManagerOptions(employees, excludeEmployeeCode);
 }
 
+export async function fetchReportingManagerCatalog(): Promise<ApiMetaOption[]> {
+  return (await apiFetch<ApiMetaOption[]>("/api/v1/employees/meta/reporting-managers/catalog")) ?? [];
+}
+
+export function matchesReportingManagerFilter(
+  employeeReportingManagerId: string | undefined,
+  employeeReportingManagerName: string | undefined,
+  selectedManagerId: string,
+  catalog: ApiMetaOption[],
+): boolean {
+  if (!selectedManagerId) return true;
+  if (employeeReportingManagerId) {
+    return employeeReportingManagerId.toLowerCase() === selectedManagerId.toLowerCase();
+  }
+  const match = catalog.find((m) => m.id.toLowerCase() === selectedManagerId.toLowerCase());
+  if (!match) return false;
+  return (employeeReportingManagerName ?? "").trim().toLowerCase() === match.name.trim().toLowerCase();
+}
+
 export async function fetchBusinessUnitOptions(): Promise<ApiMetaOption[]> {
   return (await apiFetch<ApiMetaOption[]>("/api/v1/employees/meta/business-units")) ?? [];
 }
@@ -554,6 +575,7 @@ export function toUiEmployeeFromList(item: ApiEmployeeListItem): Employee {
     jobRoleId: item.jobRoleId ?? "",
     jobRoleName: item.jobRoleName || item.jobRole || "",
     reportingManager: item.reportingManagerName?.trim() || "—",
+    reportingManagerId: item.reportingManagerId ?? undefined,
     businessUnit: item.businessUnit ?? "",
     workLocation: item.workLocation ?? "",
     officeBranch: item.officeBranch ?? "",
@@ -609,6 +631,7 @@ export function toUiEmployeeFromList(item: ApiEmployeeListItem): Employee {
     allocationStatus:
       item.allocationStatus === "On Leave" ||
       item.allocationStatus === "Occupied" ||
+      item.allocationStatus === "Under Shadow" ||
       item.allocationStatus === "Free"
         ? item.allocationStatus
         : undefined,

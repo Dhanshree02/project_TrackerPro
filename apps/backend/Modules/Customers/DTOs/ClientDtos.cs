@@ -109,3 +109,36 @@ public sealed record UpdateClientRequest(
     string? GroupSpocContact = null,
     string? GroupSpocPhoneCode = null,
     string? CreatedByName = null);
+
+public sealed record CreateManagerChangeRequest(
+    string ManagerRole,
+    string RequestedManagerName,
+    Guid? RequestedManagerId = null,
+    string? Comment = null);
+
+public sealed record ManagerChangeActionRequest(
+    string Status,
+    string? Comment = null);
+
+public sealed record ManagerChangeApprovalDto(
+    Guid Id,
+    string RequestCode,
+    Guid ClientId,
+    string ClientName,
+    string? ClientCode,
+    string ManagerRole,
+    string? PreviousManagerName,
+    Guid? PreviousManagerId,
+    string RequestedManagerName,
+    Guid? RequestedManagerId,
+    string Status,
+    Guid? RequestedByEmployeeId,
+    string RequestedByName,
+    Guid? ReviewedByEmployeeId,
+    string? ReviewedByName,
+    DateTime? ReviewedAtUtc,
+    string? ReviewComment,
+    DateTime? LastEodReminderSentAtUtc,
+    string CommentsJson,
+    string HistoryJson,
+    DateTime CreatedAtUtc);

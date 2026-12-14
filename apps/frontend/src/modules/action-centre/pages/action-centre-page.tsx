@@ -155,6 +155,10 @@ import {
   fetchPendingFeedbackApprovals,
   takeFeedbackApprovalAction,
 } from "@/modules/projects/api/project-feedbacks";
+import {
+  fetchPendingManagerChangeApprovals,
+  takeManagerChangeApprovalAction,
+} from "@/modules/customers/api/clients";
 
 import { Modal } from "@/modules/projects/pages/projects-list-page";
 
@@ -1754,7 +1758,7 @@ export const getApprovalRequestTypeStyles = (type: string) => {
 
 export function formatApprovalId(id: string): string {
   if (!id) return "";
-  const match = id.match(/^APP-(?:REQ|EXT|ALLOC|FDBK)-([0-9a-fA-F-]+)$/i);
+  const match = id.match(/^APP-(?:REQ|EXT|ALLOC|FDBK|MGR)-([0-9a-fA-F-]+)$/i);
   if (match) {
     const raw = match[1].replace(/-/g, "");
     return `APP-${raw.slice(0, 8).toUpperCase()}`;
@@ -1796,7 +1800,7 @@ function ApprovalsTab() {
   const loadApprovals = useCallback(async () => {
     setIsLoadingApprovals(true);
     try {
-      const [reqItems, extItems, allocItems, fdbkItems] = await Promise.all([
+      const [reqItems, extItems, allocItems, fdbkItems, mgrItems] = await Promise.all([
         fetchPendingApprovals().catch((err) => {
           console.error("Error loading approvals:", err);
           return [];
@@ -1811,6 +1815,10 @@ function ApprovalsTab() {
         }),
         fetchPendingFeedbackApprovals().catch((err) => {
           console.error("Error loading feedback approvals:", err);
+          return [];
+        }),
+        fetchPendingManagerChangeApprovals().catch((err) => {
+          console.error("Error loading customer manager change approvals:", err);
           return [];
         }),
       ]);
@@ -2063,6 +2071,71 @@ function ApprovalsTab() {
         });
       }
 
+      if (Array.isArray(mgrItems)) {
+        mgrItems.forEach((item) => {
+          let parsedComments: DhComment[] = [];
+          if (item.commentsJson) {
+            try {
+              const rawParsed = JSON.parse(item.commentsJson);
+              if (Array.isArray(rawParsed)) {
+                parsedComments = rawParsed.map((c: any, idx: number) => ({
+                  id: c.id || `c-${idx}`,
+                  authorName: c.authorName || "User",
+                  authorEmail: c.authorEmail || "",
+                  text: c.text || "",
+                  at: c.at || new Date().toISOString(),
+                }));
+              }
+            } catch {}
+          }
+          let parsedHistory: any[] = [];
+          if (item.historyJson) {
+            try {
+              const rawH = JSON.parse(item.historyJson);
+              if (Array.isArray(rawH)) {
+                parsedHistory = rawH;
+              }
+            } catch {}
+          }
+          const normStatus = (item.status || "").toLowerCase();
+          const mappedStatus: DhCentralApproval["status"] = normStatus === "approved" ? "Approved"
+            : normStatus === "rejected" ? "Rejected"
+            : normStatus === "hold" ? "Hold"
+            : normStatus === "request changes" ? "Request Changes"
+            : "Pending";
+
+          const desc = [
+            `Customer: ${item.clientName}${item.clientCode ? ` (${item.clientCode})` : ""}`,
+            `Role: ${item.managerRole}`,
+            `Current ${item.managerRole}: ${item.previousManagerName || "Unassigned"}`,
+            `Requested New ${item.managerRole}: ${item.requestedManagerName}`,
+            `Request ID: ${item.requestCode}`,
+          ].join("\n");
+
+          toMerge.push({
+            id: `APP-MGR-${item.id}`,
+            projectId: item.clientId,
+            projectName: item.clientCode ? `${item.clientName} (${item.clientCode})` : item.clientName,
+            requestType: "Customer Manager Change Approval",
+            requestedBy: item.requestedByName || "User",
+            requestedById: item.requestedByEmployeeId || "",
+            requestedDate: item.createdAtUtc ? item.createdAtUtc.slice(0, 10) : "",
+            createdAtUtc: item.createdAtUtc,
+            status: mappedStatus,
+            description: desc,
+            comments: parsedComments,
+            history: parsedHistory.length > 0 ? parsedHistory : [
+              {
+                status: mappedStatus,
+                at: item.createdAtUtc || new Date().toISOString(),
+                updatedBy: item.requestedByName || "Requester",
+                details: `Requested ${item.managerRole} change to ${item.requestedManagerName}`,
+              },
+            ],
+          });
+        });
+      }
+
       const allSortedApprovals = [...toMerge].sort((a, b) => {
         const timeA = a.createdAtUtc ? new Date(a.createdAtUtc).getTime() : (a.requestedDate ? new Date(a.requestedDate).getTime() : 0);
         const timeB = b.createdAtUtc ? new Date(b.createdAtUtc).getTime() : (b.requestedDate ? new Date(b.requestedDate).getTime() : 0);
@@ -2210,14 +2283,26 @@ function ApprovalsTab() {
     const appId = (currentApp?.id || selectedAppId || "").trim();
     const projectId = currentApp?.projectId || "";
 
-    const isRequirement = reqType.includes("requirement") || reqType.includes("customer") || appId.includes("-REQ-") || appId.startsWith("APP-REQ");
+    const isManagerChange = reqType.includes("manager change") || appId.includes("-MGR-") || appId.startsWith("APP-MGR");
+    const isRequirement = !isManagerChange && (reqType.includes("requirement") || reqType.includes("customer") || appId.includes("-REQ-") || appId.startsWith("APP-REQ"));
     const isAllocation = reqType.includes("allocation") || reqType.includes("resource") || appId.includes("-ALLOC-") || appId.startsWith("APP-ALLOC");
     const isExtension = reqType.includes("extension") || reqType.includes("timeline") || appId.includes("-EXT-") || appId.startsWith("APP-EXT");
     const isFeedback = reqType.includes("feedback") || appId.includes("-FDBK-") || appId.startsWith("APP-FDBK");
 
     let handledByApi = false;
 
-    if (isRequirement) {
+    if (isManagerChange) {
+      try {
+        const rawMgrId = appId.replace(/^APP-(?:MGR-)?/i, "").trim();
+        await takeManagerChangeApprovalAction(rawMgrId, { status, comment: appComment });
+        await loadApprovals();
+        handledByApi = true;
+      } catch (err: any) {
+        console.error("Failed to update customer manager change approval on backend:", err);
+        toast.error(err?.message || "Failed to update customer manager change approval on backend");
+        return;
+      }
+    } else if (isRequirement) {
       try {
         const rawReqId = appId.replace(/^APP-(?:REQ-)?/i, "").trim();
         const updated = await takeProjectAdditionalRequirementAction(projectId, rawReqId, status, appComment);
@@ -2590,7 +2675,7 @@ function ApprovalsTab() {
 
               </span>
 
-              <p className="text-sm text-foreground leading-relaxed font-medium">
+              <p className="whitespace-pre-line text-sm text-foreground leading-relaxed font-medium">
 
                 {selectedApproval.description}
 
@@ -2654,9 +2739,12 @@ function ApprovalsTab() {
               </div>
 
             )}
-            {/* Action Comments box: enabled when not Approved; locked when Approved */}
-            {canManageApprovals && (
-              selectedApproval.status !== "Approved" ? (
+            {/* Action Comments box: enabled when actionable; locked when Approved (or Rejected for manager change) */}
+            {canManageApprovals && (() => {
+              const isDecisionLocked =
+                selectedApproval.status === "Approved" ||
+                (selectedApproval.id.startsWith("APP-MGR-") && selectedApproval.status === "Rejected");
+              return !isDecisionLocked ? (
                 <div className="space-y-2 border-t border-border pt-3">
                   <label className="text-xs font-semibold text-foreground block">
                     Action Comments / Clarifications / Instructions{" "}
@@ -2671,14 +2759,23 @@ function ApprovalsTab() {
                   />
                 </div>
               ) : (
-                <div className="rounded-lg border border-success/30 bg-success/10 p-3 text-xs text-success flex items-center gap-2">
-                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                <div className={cn(
+                  "rounded-lg border p-3 text-xs flex items-center gap-2",
+                  selectedApproval.status === "Rejected"
+                    ? "border-destructive/30 bg-destructive/10 text-destructive"
+                    : "border-success/30 bg-success/10 text-success",
+                )}>
+                  {selectedApproval.status === "Rejected" ? (
+                    <XCircle className="h-4 w-4 shrink-0" />
+                  ) : (
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  )}
                   <span>
-                    This request has been <strong>Approved</strong>. Further action comments cannot be added.
+                    This request has been <strong>{selectedApproval.status}</strong>. Further action comments cannot be added.
                   </span>
                 </div>
-              )
-            )}
+              );
+            })()}
 
             {/* Audit Log History */}
             {selectedApproval.history && selectedApproval.history.length > 0 && (
@@ -2714,7 +2811,9 @@ function ApprovalsTab() {
               >
                 Close
               </button>
-              {canManageApprovals && selectedApproval.status !== "Approved" && (
+              {canManageApprovals &&
+                selectedApproval.status !== "Approved" &&
+                !(selectedApproval.id.startsWith("APP-MGR-") && selectedApproval.status === "Rejected") && (
                 <>
                   <button
                     onClick={() => handleAction("Hold")}
@@ -5432,6 +5531,12 @@ const NOTIFICATION_TYPES = [
   "Service Added",
 
   "Approval Request",
+  "Manager Change Approval",
+  "Manager Change Reminder",
+  "Manager Change Approved",
+  "Manager Change Rejected",
+  "Engagement Manager Changed",
+  "Sales Manager Changed",
 
   "Timesheet Submitted",
 
@@ -5446,6 +5551,8 @@ const NOTIFICATION_TYPES = [
   "Timesheet Submission Reminder",
 
   "Resource Allocation",
+  "Resource Allocation Approval",
+  "Resource Allocation Reminder",
 
   "Resource Removal",
 

@@ -17,7 +17,8 @@ public class ClientsController(
     IClientService clients,
     IClientBulkImportService bulkImport,
     ICatalogService catalogs,
-    IFileStorageService storage) : ControllerBase
+    IFileStorageService storage,
+    IClientManagerChangeService managerChanges) : ControllerBase
 {
     [HttpGet]
     [RequireRbac("customers", RbacAccessType.View, "projects", "project-detail")]
@@ -96,6 +97,27 @@ public class ClientsController(
         var client = await clients.UpdateClientAsync(id, request, ct);
         return client is null ? NotFound(ApiResponse<ClientDto>.Fail("NOT_FOUND", "Client not found."))
             : Ok(ApiResponse<ClientDto>.Ok(client));
+    }
+
+    [HttpGet("{id:guid}/manager-change-requests")]
+    [RequireRbac("customer-detail", RbacAccessType.View, "customers")]
+    public async Task<ActionResult<ApiResponse<IReadOnlyList<ManagerChangeApprovalDto>>>> GetManagerChangeRequests(
+        Guid id,
+        CancellationToken ct)
+    {
+        var items = await managerChanges.ListForClientAsync(id, ct);
+        return Ok(ApiResponse<IReadOnlyList<ManagerChangeApprovalDto>>.Ok(items));
+    }
+
+    [HttpPost("{id:guid}/manager-change-requests")]
+    [RequireRbac("customer-detail", RbacAccessType.Manage, "customers")]
+    public async Task<ActionResult<ApiResponse<ManagerChangeApprovalDto>>> RequestManagerChange(
+        Guid id,
+        [FromBody] CreateManagerChangeRequest request,
+        CancellationToken ct)
+    {
+        var created = await managerChanges.SubmitChangeRequestAsync(id, request, ct);
+        return Ok(ApiResponse<ManagerChangeApprovalDto>.Ok(created));
     }
 
     [HttpDelete("{id:guid}")]

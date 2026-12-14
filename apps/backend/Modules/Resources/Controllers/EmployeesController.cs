@@ -203,6 +203,13 @@ public class EmployeesController(IEmployeeService employees) : ControllerBase
             await employees.GetReportingManagersAsync(departmentId, designationId, subDepartment, excludeEmployeeCode, ct)));
     }
 
+    [HttpGet("meta/reporting-managers/catalog")]
+    public async Task<ActionResult<ApiResponse<IReadOnlyList<MetaOptionDto>>>> ReportingManagerCatalog(CancellationToken ct)
+    {
+        return Ok(ApiResponse<IReadOnlyList<MetaOptionDto>>.Ok(
+            await employees.GetReportingManagerCatalogAsync(ct)));
+    }
+
     [HttpGet("meta/reporting-managers/eligibility")]
     public async Task<ActionResult<ApiResponse<ReportingManagerEligibilityDto>>> ReportingManagerEligibility(
         [FromQuery] Guid? departmentId,

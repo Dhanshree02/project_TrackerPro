@@ -8,7 +8,8 @@ public record CreateResourceAllocationRequest(
     string ResourceType,
     bool IsTeamLead = false,
     bool IsShadowTeam = false,
-    string? Notes = null);
+    string? Notes = null,
+    bool RequireReportingManagerApproval = false);
 
 public record ResourceAllocationActionRequest(
     string Status,

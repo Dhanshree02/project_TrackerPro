@@ -1750,8 +1750,15 @@ export function NewClientModal({
       }
     }
     if (updated?.id) registerClientCode(updated.id, updated.clientCode || s.customerId);
+    const managerChangeRequested =
+      (s.engagementManager.trim() &&
+        s.engagementManager.trim().toLowerCase() !== (editing.client.engagementManager ?? "").trim().toLowerCase()) ||
+      (s.salesManager.trim() &&
+        s.salesManager.trim().toLowerCase() !== (editing.client.salesManager ?? "").trim().toLowerCase());
     toast.success(editing.subVentureId ? "Sub-venture updated" : "Customer updated", {
-      description: "The existing record was saved.",
+      description: managerChangeRequested
+        ? "Details saved. Manager change request(s) sent to HOD for approval."
+        : "The existing record was saved.",
     });
     onCreated();
   };
