@@ -236,6 +236,46 @@ export async function updateClient(
   return updated;
 }
 
+export const KYC_MAX_FILE_BYTES = 20 * 1024 * 1024; // 20 MB
+
+export const KYC_FILE_ACCEPT =
+  ".pdf,.doc,.docx,.png,.jpg,.jpeg,.webp,.gif,.txt,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,image/*";
+
+const BLOCKED_KYC_EXCEL_EXTENSIONS = new Set([
+  "xls",
+  "xlsx",
+  "xlsm",
+  "xlsb",
+  "xlt",
+  "xltx",
+  "xltm",
+  "xlam",
+  "xla",
+]);
+
+const BLOCKED_KYC_EXCEL_MIME_PREFIXES = [
+  "application/vnd.ms-excel",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml",
+];
+
+/** Returns an error message when a selected KYC file is empty, exceeds 20 MB, or is an Excel format. */
+export function validateKycDocumentFile(file: File): string | null {
+  if (file.size === 0) {
+    return "The selected KYC document is empty. Please upload a valid file.";
+  }
+  if (file.size > KYC_MAX_FILE_BYTES) {
+    return "KYC document size cannot exceed 20 MB.";
+  }
+  const parts = file.name.trim().split(".");
+  const ext = parts.length > 1 ? parts[parts.length - 1].toLowerCase() : "";
+  const mime = (file.type || "").toLowerCase();
+  const isExcelMime = BLOCKED_KYC_EXCEL_MIME_PREFIXES.some((prefix) => mime.startsWith(prefix));
+  if (BLOCKED_KYC_EXCEL_EXTENSIONS.has(ext) || isExcelMime) {
+    return "Excel files (.xls, .xlsx, .xlsm, .xlsb, etc.) are not allowed for KYC documents. Please upload a PDF, image, or Word document.";
+  }
+  return null;
+}
+
 /** POST /api/v1/clients/{id}/kyc — uploads the KYC document into Documents/KYC. */
 export async function uploadClientKyc(id: string, file: File): Promise<ApiClient> {
   const formData = new FormData();
@@ -278,4 +318,66 @@ export function getSubVentureKycUrl(clientId: string, subVentureId: string): str
 /** Download URL (attachment) for a sub-venture's stored KYC document. */
 export function getSubVentureKycDownloadUrl(clientId: string, subVentureId: string): string {
   return `${API_BASE}/api/v1/clients/${clientId}/subventures/${subVentureId}/kyc?download=true`;
+}
+
+export interface ApiManagerChangeRequest {
+  id: string;
+  requestCode: string;
+  clientId: string;
+  clientName: string;
+  clientCode?: string | null;
+  managerRole: "Engagement Manager" | "Sales Manager" | string;
+  previousManagerName?: string | null;
+  previousManagerId?: string | null;
+  requestedManagerName: string;
+  requestedManagerId?: string | null;
+  status: string;
+  requestedByEmployeeId?: string | null;
+  requestedByName: string;
+  reviewedByEmployeeId?: string | null;
+  reviewedByName?: string | null;
+  reviewedAtUtc?: string | null;
+  reviewComment?: string | null;
+  lastEodReminderSentAtUtc?: string | null;
+  commentsJson?: string;
+  historyJson?: string;
+  createdAtUtc: string;
+}
+
+export async function fetchClientManagerChangeRequests(
+  clientId: string,
+): Promise<ApiManagerChangeRequest[]> {
+  return (await apiFetch<ApiManagerChangeRequest[]>(`/api/v1/clients/${clientId}/manager-change-requests`)) ?? [];
+}
+
+export async function requestClientManagerChange(
+  clientId: string,
+  input: {
+    managerRole: "Engagement Manager" | "Sales Manager";
+    requestedManagerName: string;
+    requestedManagerId?: string | null;
+    comment?: string;
+  },
+): Promise<ApiManagerChangeRequest> {
+  return apiFetch<ApiManagerChangeRequest>(`/api/v1/clients/${clientId}/manager-change-requests`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function fetchPendingManagerChangeApprovals(): Promise<ApiManagerChangeRequest[]> {
+  return (await apiFetch<ApiManagerChangeRequest[]>("/api/v1/action-centre/manager-change-approvals")) ?? [];
+}
+
+export async function takeManagerChangeApprovalAction(
+  identifier: string,
+  input: { status: string; comment: string },
+): Promise<ApiManagerChangeRequest> {
+  return apiFetch<ApiManagerChangeRequest>(
+    `/api/v1/action-centre/manager-change-approvals/${encodeURIComponent(identifier)}/action`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
 }

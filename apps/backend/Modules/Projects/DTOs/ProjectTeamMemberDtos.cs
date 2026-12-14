@@ -34,7 +34,8 @@ public sealed record ProjectTeamCandidateDto(
     string? Designation,
     Guid? DepartmentId,
     string? Department,
-    string? SubDepartment);
+    string? SubDepartment,
+    bool IsDirectReport = false);
 
 /// <summary>
 /// Another project's team booking for the person being added.

@@ -322,6 +322,7 @@ public class ActionCentreController : ControllerBase
         [FromServices] PMS.API.Modules.Projects.Services.IProjectExtensionRequestService extensionRequestService,
         [FromServices] PMS.API.Modules.Projects.Services.IProjectTeamMemberService teamMemberService,
         [FromServices] PMS.API.Modules.Projects.Services.IProjectFeedbackService feedbackService,
+        [FromServices] PMS.API.Modules.Customers.Services.IClientManagerChangeService managerChangeService,
         CancellationToken ct = default)
     {
         var clean = (identifier ?? "").Trim();
@@ -345,6 +346,12 @@ public class ActionCentreController : ControllerBase
                 var fdbkResult = await feedbackService.TakeApprovalActionAsync(fdbkGuid, new PMS.API.Modules.Projects.DTOs.FeedbackApprovalActionRequest(request.Status, request.Comment), ct);
                 return Ok(ApiResponse<object>.Ok(fdbkResult));
             }
+        }
+
+        if (clean.StartsWith("MGR-", StringComparison.OrdinalIgnoreCase) || clean.StartsWith("APP-MGR-", StringComparison.OrdinalIgnoreCase))
+        {
+            var mgrResult = await managerChangeService.TakeApprovalActionAsync(clean, new PMS.API.Modules.Customers.DTOs.ManagerChangeActionRequest(request.Status, request.Comment), ct);
+            return Ok(ApiResponse<object>.Ok(mgrResult));
         }
 
         try
@@ -439,5 +446,33 @@ public class ActionCentreController : ControllerBase
     {
         var result = await feedbackService.TakeApprovalActionAsync(id, request, ct);
         return Ok(ApiResponse<PMS.API.Modules.Projects.DTOs.ProjectFeedbackDto>.Ok(result));
+    }
+
+    /// <summary>
+    /// Gets customer Engagement Manager / Sales Manager change approval requests for HODs in Action Center Approvals.
+    /// </summary>
+    [HttpGet("manager-change-approvals")]
+    [RequireRbac(RbacCatalogCodes.ActionApprovals, RbacAccessType.View, "action-center", "action-centre")]
+    public async Task<ActionResult<ApiResponse<IReadOnlyList<PMS.API.Modules.Customers.DTOs.ManagerChangeApprovalDto>>>> GetManagerChangeApprovals(
+        [FromServices] PMS.API.Modules.Customers.Services.IClientManagerChangeService managerChangeService,
+        CancellationToken ct = default)
+    {
+        var items = await managerChangeService.ListApprovalsForActionCentreAsync(ct);
+        return Ok(ApiResponse<IReadOnlyList<PMS.API.Modules.Customers.DTOs.ManagerChangeApprovalDto>>.Ok(items));
+    }
+
+    /// <summary>
+    /// Takes action (Approve, Reject, Hold, Request Changes) on a customer EM/SM change approval request (HOD / Admin only).
+    /// </summary>
+    [HttpPost("manager-change-approvals/{identifier}/action")]
+    [RequireRbac(RbacCatalogCodes.ActionApprovals, RbacAccessType.View, "action-center", "action-centre")]
+    public async Task<ActionResult<ApiResponse<PMS.API.Modules.Customers.DTOs.ManagerChangeApprovalDto>>> TakeManagerChangeApprovalAction(
+        string identifier,
+        [FromBody] PMS.API.Modules.Customers.DTOs.ManagerChangeActionRequest request,
+        [FromServices] PMS.API.Modules.Customers.Services.IClientManagerChangeService managerChangeService,
+        CancellationToken ct = default)
+    {
+        var result = await managerChangeService.TakeApprovalActionAsync(identifier, request, ct);
+        return Ok(ApiResponse<PMS.API.Modules.Customers.DTOs.ManagerChangeApprovalDto>.Ok(result));
     }
 }

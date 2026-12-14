@@ -110,6 +110,7 @@ public sealed class EmployeeService(
                 e.WorkEmail,
                 Department = e.Department != null ? e.Department.Name : null,
                 Designation = e.Designation != null ? e.Designation.Name : null,
+                e.ReportingManagerId,
                 ReportingManagerName = e.ReportingManager != null
                     ? e.ReportingManager.FirstName + " " + e.ReportingManager.LastName
                     : null,
@@ -197,7 +198,8 @@ public sealed class EmployeeService(
             e.ClientEngManagerMapping,
             e.Floor != null ? e.Floor.Name : null,
             e.Floor != null ? e.Floor.Name : null,
-            e.Floor != null ? e.Floor.Id : null)).ToList();
+            e.Floor != null ? e.Floor.Id : null,
+            ReportingManagerId: e.ReportingManagerId)).ToList();
 
         if (items.Count > 0)
         {
@@ -221,7 +223,7 @@ public sealed class EmployeeService(
                     && m.AllocationEndDate >= todayIst)
                 .ToListAsync(ct);
 
-            var allocationByEmp = activeAllocations
+            var allocationsByEmp = activeAllocations
                 .GroupBy(m => m.EmployeeId)
                 .ToDictionary(
                     g => g.Key,
@@ -230,21 +232,21 @@ public sealed class EmployeeService(
                         .ThenBy(m => m.AllocationStartDate <= todayIst ? 0 : 1)
                         .ThenByDescending(m => m.AllocationEndDate)
                         .ThenByDescending(m => m.CreatedAtUtc)
-                        .First());
+                        .ToList());
 
             items = items.Select(item =>
             {
                 attendanceByEmp.TryGetValue(item.Id, out var todayAttendance);
-                allocationByEmp.TryGetValue(item.Id, out var alloc);
+                allocationsByEmp.TryGetValue(item.Id, out var empAllocs);
+                var alloc = empAllocs?.FirstOrDefault(a => a.IsCurrentlyWorking) ?? empAllocs?.FirstOrDefault();
 
                 var isOnLeave = string.Equals(todayAttendance, "leave", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(item.Status, "On Leave", StringComparison.OrdinalIgnoreCase);
 
-                var allocationStatus = isOnLeave
-                    ? "On Leave"
-                    : alloc is not null
-                        ? "Occupied"
-                        : "Free";
+                var allocationStatus = PMS.API.Modules.Projects.Models.ProjectMemberRoles.ResolveAllocationStatus(
+                    isOnLeave,
+                    empAllocs,
+                    todayIst);
 
                 string? allocationType = null;
                 if (alloc is not null && !string.IsNullOrWhiteSpace(alloc.ResourceType))
@@ -356,6 +358,21 @@ public sealed class EmployeeService(
             }
         }
 
+        var resolvedReportingManagerId = request.ReportingManagerId.HasValue
+            ? await ResolveReportingManagerIdAsync(request.ReportingManagerId.Value, ct)
+            : null;
+        if (notify && resolvedReportingManagerId.HasValue)
+        {
+            await ReportingHierarchyResolver.ValidateAssignmentAsync(
+                db,
+                request.DepartmentId,
+                request.DesignationId,
+                subDepartment,
+                resolvedReportingManagerId,
+                excludeEmployeeId: null,
+                ct);
+        }
+
         var entity = new Employee
         {
             EmployeeCode = empCode,
@@ -379,9 +396,7 @@ public sealed class EmployeeService(
             DepartmentId = request.DepartmentId,
             DesignationId = request.DesignationId,
             Role = request.Role,
-            ReportingManagerId = request.ReportingManagerId.HasValue
-                ? await ResolveReportingManagerIdAsync(request.ReportingManagerId.Value, ct)
-                : null,
+            ReportingManagerId = resolvedReportingManagerId,
             BusinessUnit = request.BusinessUnit,
             WorkLocation = request.WorkLocation,
             OfficeBranch = request.OfficeBranch,
@@ -447,6 +462,7 @@ public sealed class EmployeeService(
 
         await ApplyCatalogNamesAsync(entity, ct);
         await OrgRoleMatrixSync.AssignEmployeeSubDepartmentAsync(db, entity, ct);
+        await ReportingManagerCatalogSync.EnsureEntryForEmployeeAsync(db, entity.ReportingManagerId, ct);
 
         db.Employees.Add(entity);
         var (performerEmail, performerName) = GetCurrentPerformer();
@@ -716,7 +732,12 @@ public sealed class EmployeeService(
             if (entity.Role != request.Role) changes.Add("Role");
             entity.Role = request.Role;
         }
-        if (request.ReportingManagerId.HasValue)
+        if (request.ClearReportingManager == true)
+        {
+            if (entity.ReportingManagerId is not null) changes.Add("Reporting Manager");
+            entity.ReportingManagerId = null;
+        }
+        else if (request.ReportingManagerId.HasValue)
         {
             var res = await ResolveReportingManagerIdAsync(request.ReportingManagerId.Value, ct);
             if (entity.ReportingManagerId != res) changes.Add("Reporting Manager");
@@ -989,6 +1010,21 @@ public sealed class EmployeeService(
                 }
             }
         }
+        if (entity.ReportingManagerId.HasValue
+            && (request.ReportingManagerId.HasValue
+                || request.DepartmentId.HasValue
+                || request.DesignationId.HasValue
+                || request.SubDepartment is not null))
+        {
+            await ReportingHierarchyResolver.ValidateAssignmentAsync(
+                db,
+                entity.DepartmentId,
+                entity.DesignationId,
+                entity.SubDepartment,
+                entity.ReportingManagerId,
+                excludeEmployeeId: entity.Id,
+                ct);
+        }
         string? previousBillableStatus = null;
         string? nextBillableStatus = null;
         var billableStatusChanged = false;
@@ -1043,6 +1079,11 @@ public sealed class EmployeeService(
             if (HasStringChanged(entity.PostGradYear, request.PostGradYear)) changes.Add("Post Graduation Year");
             entity.PostGradYear = request.PostGradYear;
         }
+        if ((request.GradYear is not null || request.PostGradYear is not null)
+            && !GraduationYearRules.IsPostGradYearAfterGradYear(entity.GradYear, entity.PostGradYear))
+        {
+            throw GraduationYearRules.PostGradException();
+        }
         if (request.ExpType is not null)
         {
             if (HasStringChanged(entity.ExpType, request.ExpType)) changes.Add("Experience Type");
@@ -1089,6 +1130,7 @@ public sealed class EmployeeService(
         await EmployeeIdentityGuard.EnsureUniqueAsync(db, EmployeeIdentityGuard.FromEntity(entity), entity.Id, ct);
         await ApplyCatalogNamesAsync(entity, ct);
         await OrgRoleMatrixSync.AssignEmployeeSubDepartmentAsync(db, entity, ct);
+        await ReportingManagerCatalogSync.EnsureEntryForEmployeeAsync(db, entity.ReportingManagerId, ct);
         try
         {
             await db.SaveChangesAsync(ct);
@@ -1478,10 +1520,28 @@ public sealed class EmployeeService(
             .ToListAsync(ct);
     }
 
-    public async Task<IReadOnlyList<MetaOptionDto>> GetReportingManagersAsync(CancellationToken ct = default)
+    public async Task<IReadOnlyList<MetaOptionDto>> GetReportingManagersAsync(
+        Guid? departmentId = null,
+        Guid? designationId = null,
+        string? subDepartment = null,
+        string? excludeEmployeeCode = null,
+        CancellationToken ct = default)
     {
+        if (departmentId.HasValue || designationId.HasValue)
+        {
+            var eligibility = await GetReportingManagerEligibilityAsync(
+                departmentId,
+                designationId,
+                subDepartment,
+                excludeEmployeeCode,
+                ct);
+            return eligibility.Managers;
+        }
+
+        var trimmedExclude = excludeEmployeeCode?.Trim();
         return await db.Employees
             .Where(e => e.DeletedAtUtc == null)
+            .Where(e => string.IsNullOrEmpty(trimmedExclude) || e.EmployeeCode != trimmedExclude)
             .OrderBy(e => e.FirstName)
             .ThenBy(e => e.LastName)
             .ThenBy(e => e.EmployeeCode)
@@ -1492,6 +1552,52 @@ public sealed class EmployeeService(
                 null))
             .ToListAsync(ct);
     }
+
+    public async Task<IReadOnlyList<MetaOptionDto>> GetReportingManagerCatalogAsync(CancellationToken ct = default)
+    {
+        var anyExisting = await db.ReportingManagers
+            .AsNoTracking()
+            .AnyAsync(m => m.IsActive && m.DeletedAtUtc == null, ct);
+
+        if (!anyExisting)
+        {
+            await ReportingManagerCatalogSync.SyncFromAssignedEmployeesAsync(db, ct);
+        }
+
+        var rows = await db.ReportingManagers
+            .AsNoTracking()
+            .Where(m => m.IsActive && m.DeletedAtUtc == null)
+            .OrderBy(m => m.SortOrder)
+            .ThenBy(m => m.Name)
+            .Select(m => new { m.Id, m.Code, m.Name, m.EmployeeId })
+            .ToListAsync(ct);
+
+        return rows
+            .Select(m => new MetaOptionDto(
+                m.EmployeeId ?? m.Id,
+                m.Code,
+                m.Name,
+                m.Id))
+            .ToList();
+    }
+
+    public Task<ReportingManagerEligibilityDto> GetReportingManagerEligibilityAsync(
+        Guid? departmentId,
+        Guid? designationId,
+        string? subDepartment,
+        string? excludeEmployeeCode = null,
+        CancellationToken ct = default) =>
+        ReportingHierarchyResolver.GetEligibilityAsync(
+            db,
+            departmentId,
+            designationId,
+            subDepartment,
+            excludeEmployeeCode,
+            excludeEmployeeId: null,
+            ct);
+
+    public Task<IReadOnlyList<ReportingHierarchyRuleDto>> GetReportingHierarchyRulesAsync(CancellationToken ct = default) =>
+        ReportingHierarchyResolver.GetRuleDtosAsync(db, ct);
 
     public async Task<IReadOnlyList<MetaOptionDto>> GetBusinessUnitsAsync(CancellationToken ct = default)
     {
@@ -2225,7 +2331,7 @@ public sealed class EmployeeService(
     {
         var trimmed = address.Trim();
         if (trimmed.Length == 0)
-            throw new ConflictException("Current Address - City is required.");
+            throw new ConflictException("Current address - Railway Station is required.");
 
         var match = await db.AddressCities
             .Where(c => c.IsActive)
@@ -2243,7 +2349,7 @@ public sealed class EmployeeService(
         }
 
         throw new ConflictException(
-            "Select a Current Address - City from the master list.");
+            "Select a Current address - Railway Station from the master list.");
     }
 
     private static string RequireName(string name)

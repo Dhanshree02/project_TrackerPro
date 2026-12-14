@@ -40,6 +40,7 @@ interface CalendarResponse {
     jobRoleId?: string | null;
     directReport?: boolean;
     employeeCode?: string | null;
+    reportingManagerId?: string | null;
     reportingManagerName?: string | null;
     status?: string | null;
     allocationStatus?: string | null;
@@ -96,7 +97,7 @@ function normalizeAllocationType(val?: string | null): PoolAllocationType | unde
 }
 
 function normalizeAllocationStatus(val?: string | null): PoolAllocationStatus | undefined {
-  if (val === "On Leave" || val === "Occupied" || val === "Free") return val;
+  if (val === "On Leave" || val === "Occupied" || val === "Under Shadow" || val === "Free") return val;
   return undefined;
 }
 
@@ -217,6 +218,7 @@ export const teamDataService = {
         avatarColor: avatarColor(member.id),
         directReport: member.directReport !== false,
         employeeCode: member.employeeCode ?? undefined,
+        reportingManagerId: member.reportingManagerId ?? undefined,
         reportingManagerName: member.reportingManagerName ?? undefined,
         employeeStatus: member.status ?? undefined,
         allocationStatus: normalizeAllocationStatus(member.allocationStatus),

@@ -50,7 +50,23 @@ public interface IEmployeeService
 
     Task<IReadOnlyList<MetaOptionDto>> GetEmailDomainsAsync(CancellationToken ct = default);
 
-    Task<IReadOnlyList<MetaOptionDto>> GetReportingManagersAsync(CancellationToken ct = default);
+    Task<IReadOnlyList<MetaOptionDto>> GetReportingManagersAsync(
+        Guid? departmentId = null,
+        Guid? designationId = null,
+        string? subDepartment = null,
+        string? excludeEmployeeCode = null,
+        CancellationToken ct = default);
+
+    Task<IReadOnlyList<MetaOptionDto>> GetReportingManagerCatalogAsync(CancellationToken ct = default);
+
+    Task<ReportingManagerEligibilityDto> GetReportingManagerEligibilityAsync(
+        Guid? departmentId,
+        Guid? designationId,
+        string? subDepartment,
+        string? excludeEmployeeCode = null,
+        CancellationToken ct = default);
+
+    Task<IReadOnlyList<ReportingHierarchyRuleDto>> GetReportingHierarchyRulesAsync(CancellationToken ct = default);
 
     Task<IReadOnlyList<MetaOptionDto>> GetBusinessUnitsAsync(CancellationToken ct = default);
 

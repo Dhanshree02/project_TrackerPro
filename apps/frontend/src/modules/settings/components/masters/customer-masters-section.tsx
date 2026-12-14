@@ -241,7 +241,6 @@ function ReusableMasterCard({
     return items.filter(
       (item) =>
         item.name.toLowerCase().includes(q) ||
-        (item.code && item.code.toLowerCase().includes(q)) ||
         (item.description && item.description.toLowerCase().includes(q)),
     );
   }, [items, searchQuery]);
@@ -434,11 +433,6 @@ function ReusableMasterCard({
                 <div className="min-w-0 flex-1 flex items-center gap-2">
                   <span className="h-1.5 w-1.5 rounded-full bg-primary/60 shrink-0" />
                   <span className="font-medium text-foreground truncate">{item.name}</span>
-                  {item.code && (
-                    <Badge variant="outline" className="text-[10px] px-1.5 py-0 font-mono text-muted-foreground">
-                      {item.code}
-                    </Badge>
-                  )}
                   {item.description && (
                     <span className="text-[11px] text-muted-foreground truncate hidden sm:inline">
                       — {item.description}

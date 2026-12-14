@@ -36,6 +36,8 @@ public class ProjectResourceAllocationRequest : BaseEntity
     public Guid? ApproverEmployeeId { get; set; }
     public string? ApproverName { get; set; }
 
+    public DateTime? LastEodReminderSentAtUtc { get; set; }
+
     public string? CommentsJson { get; set; }
     public string? HistoryJson { get; set; }
 }

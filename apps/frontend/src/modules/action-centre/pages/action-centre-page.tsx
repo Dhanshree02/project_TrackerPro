@@ -155,6 +155,10 @@ import {
   fetchPendingFeedbackApprovals,
   takeFeedbackApprovalAction,
 } from "@/modules/projects/api/project-feedbacks";
+import {
+  fetchPendingManagerChangeApprovals,
+  takeManagerChangeApprovalAction,
+} from "@/modules/customers/api/clients";
 
 import { Modal } from "@/modules/projects/pages/projects-list-page";
 
@@ -362,7 +366,7 @@ export function ActionCentrePage() {
 
   return (
     <AppShell
-      title="Action Centre"
+      title="Action Center"
       subtitle="Bucket list, timesheets, approvals and alerts in one place"
     >
       {visibleTabs.length === 0 ? (
@@ -1754,7 +1758,7 @@ export const getApprovalRequestTypeStyles = (type: string) => {
 
 export function formatApprovalId(id: string): string {
   if (!id) return "";
-  const match = id.match(/^APP-(?:REQ|EXT|ALLOC|FDBK)-([0-9a-fA-F-]+)$/i);
+  const match = id.match(/^APP-(?:REQ|EXT|ALLOC|FDBK|MGR)-([0-9a-fA-F-]+)$/i);
   if (match) {
     const raw = match[1].replace(/-/g, "");
     return `APP-${raw.slice(0, 8).toUpperCase()}`;
@@ -1796,7 +1800,7 @@ function ApprovalsTab() {
   const loadApprovals = useCallback(async () => {
     setIsLoadingApprovals(true);
     try {
-      const [reqItems, extItems, allocItems, fdbkItems] = await Promise.all([
+      const [reqItems, extItems, allocItems, fdbkItems, mgrItems] = await Promise.all([
         fetchPendingApprovals().catch((err) => {
           console.error("Error loading approvals:", err);
           return [];
@@ -1811,6 +1815,10 @@ function ApprovalsTab() {
         }),
         fetchPendingFeedbackApprovals().catch((err) => {
           console.error("Error loading feedback approvals:", err);
+          return [];
+        }),
+        fetchPendingManagerChangeApprovals().catch((err) => {
+          console.error("Error loading customer manager change approvals:", err);
           return [];
         }),
       ]);
@@ -2063,6 +2071,71 @@ function ApprovalsTab() {
         });
       }
 
+      if (Array.isArray(mgrItems)) {
+        mgrItems.forEach((item) => {
+          let parsedComments: DhComment[] = [];
+          if (item.commentsJson) {
+            try {
+              const rawParsed = JSON.parse(item.commentsJson);
+              if (Array.isArray(rawParsed)) {
+                parsedComments = rawParsed.map((c: any, idx: number) => ({
+                  id: c.id || `c-${idx}`,
+                  authorName: c.authorName || "User",
+                  authorEmail: c.authorEmail || "",
+                  text: c.text || "",
+                  at: c.at || new Date().toISOString(),
+                }));
+              }
+            } catch {}
+          }
+          let parsedHistory: any[] = [];
+          if (item.historyJson) {
+            try {
+              const rawH = JSON.parse(item.historyJson);
+              if (Array.isArray(rawH)) {
+                parsedHistory = rawH;
+              }
+            } catch {}
+          }
+          const normStatus = (item.status || "").toLowerCase();
+          const mappedStatus: DhCentralApproval["status"] = normStatus === "approved" ? "Approved"
+            : normStatus === "rejected" ? "Rejected"
+            : normStatus === "hold" ? "Hold"
+            : normStatus === "request changes" ? "Request Changes"
+            : "Pending";
+
+          const desc = [
+            `Customer: ${item.clientName}${item.clientCode ? ` (${item.clientCode})` : ""}`,
+            `Role: ${item.managerRole}`,
+            `Current ${item.managerRole}: ${item.previousManagerName || "Unassigned"}`,
+            `Requested New ${item.managerRole}: ${item.requestedManagerName}`,
+            `Request ID: ${item.requestCode}`,
+          ].join("\n");
+
+          toMerge.push({
+            id: `APP-MGR-${item.id}`,
+            projectId: item.clientId,
+            projectName: item.clientCode ? `${item.clientName} (${item.clientCode})` : item.clientName,
+            requestType: "Customer Manager Change Approval",
+            requestedBy: item.requestedByName || "User",
+            requestedById: item.requestedByEmployeeId || "",
+            requestedDate: item.createdAtUtc ? item.createdAtUtc.slice(0, 10) : "",
+            createdAtUtc: item.createdAtUtc,
+            status: mappedStatus,
+            description: desc,
+            comments: parsedComments,
+            history: parsedHistory.length > 0 ? parsedHistory : [
+              {
+                status: mappedStatus,
+                at: item.createdAtUtc || new Date().toISOString(),
+                updatedBy: item.requestedByName || "Requester",
+                details: `Requested ${item.managerRole} change to ${item.requestedManagerName}`,
+              },
+            ],
+          });
+        });
+      }
+
       const allSortedApprovals = [...toMerge].sort((a, b) => {
         const timeA = a.createdAtUtc ? new Date(a.createdAtUtc).getTime() : (a.requestedDate ? new Date(a.requestedDate).getTime() : 0);
         const timeB = b.createdAtUtc ? new Date(b.createdAtUtc).getTime() : (b.requestedDate ? new Date(b.requestedDate).getTime() : 0);
@@ -2210,14 +2283,26 @@ function ApprovalsTab() {
     const appId = (currentApp?.id || selectedAppId || "").trim();
     const projectId = currentApp?.projectId || "";
 
-    const isRequirement = reqType.includes("requirement") || reqType.includes("customer") || appId.includes("-REQ-") || appId.startsWith("APP-REQ");
+    const isManagerChange = reqType.includes("manager change") || appId.includes("-MGR-") || appId.startsWith("APP-MGR");
+    const isRequirement = !isManagerChange && (reqType.includes("requirement") || reqType.includes("customer") || appId.includes("-REQ-") || appId.startsWith("APP-REQ"));
     const isAllocation = reqType.includes("allocation") || reqType.includes("resource") || appId.includes("-ALLOC-") || appId.startsWith("APP-ALLOC");
     const isExtension = reqType.includes("extension") || reqType.includes("timeline") || appId.includes("-EXT-") || appId.startsWith("APP-EXT");
     const isFeedback = reqType.includes("feedback") || appId.includes("-FDBK-") || appId.startsWith("APP-FDBK");
 
     let handledByApi = false;
 
-    if (isRequirement) {
+    if (isManagerChange) {
+      try {
+        const rawMgrId = appId.replace(/^APP-(?:MGR-)?/i, "").trim();
+        await takeManagerChangeApprovalAction(rawMgrId, { status, comment: appComment });
+        await loadApprovals();
+        handledByApi = true;
+      } catch (err: any) {
+        console.error("Failed to update customer manager change approval on backend:", err);
+        toast.error(err?.message || "Failed to update customer manager change approval on backend");
+        return;
+      }
+    } else if (isRequirement) {
       try {
         const rawReqId = appId.replace(/^APP-(?:REQ-)?/i, "").trim();
         const updated = await takeProjectAdditionalRequirementAction(projectId, rawReqId, status, appComment);
@@ -2329,7 +2414,7 @@ function ApprovalsTab() {
 
           <div className="flex flex-col gap-1">
 
-            <span className="text-[10px] font-semibold text-muted-foreground uppercase">
+            <span className="text-[11px] font-semibold text-muted-foreground">
 
               Project
 
@@ -2346,7 +2431,7 @@ function ApprovalsTab() {
 
           <div className="flex flex-col gap-1">
 
-            <span className="text-[10px] font-semibold text-muted-foreground uppercase">
+            <span className="text-[11px] font-semibold text-muted-foreground">
 
               Request Type
 
@@ -2363,7 +2448,7 @@ function ApprovalsTab() {
 
           <div className="flex flex-col gap-1">
 
-            <span className="text-[10px] font-semibold text-muted-foreground uppercase">
+            <span className="text-[11px] font-semibold text-muted-foreground">
 
               Status
 
@@ -2386,15 +2471,15 @@ function ApprovalsTab() {
 
       <div className="overflow-x-auto">
 
-        <table className="w-full min-w-[860px] table-fixed text-sm">
+        <table className="w-full min-w-[1100px] table-fixed text-sm text-left">
           <colgroup>
             <col style={{ width: "12%" }} />
-            <col style={{ width: canManageApprovals ? "26%" : "36%" }} />
-            <col style={{ width: "18%" }} />
+            <col style={{ width: canManageApprovals ? "21%" : "35%" }} />
             <col style={{ width: "16%" }} />
-            <col style={{ width: "10%" }} />
-            <col style={{ width: "9%" }} />
-            {canManageApprovals ? <col style={{ width: "9%" }} /> : null}
+            <col style={{ width: "15%" }} />
+            <col style={{ width: "11%" }} />
+            <col style={{ width: "11%" }} />
+            {canManageApprovals ? <col style={{ width: "14%" }} /> : null}
           </colgroup>
 
           <thead className="app-columns-head sticky top-0 z-10 bg-card/95 backdrop-blur-md text-left text-xs text-muted-foreground border-b border-border shadow-2xs">
@@ -2419,18 +2504,18 @@ function ApprovalsTab() {
                 />
               ))}
               {canManageApprovals && (
-                <th className="px-3 py-2.5 font-semibold text-muted-foreground text-right">Actions</th>
+                <th className="whitespace-nowrap px-4 py-3.5 text-right text-[13px] font-semibold tracking-[-0.01em] text-muted-foreground">Actions</th>
               )}
             </tr>
           </thead>
-          <tbody className="divide-y divide-border">
+          <tbody className="divide-y divide-border align-middle">
             {pageApprovals.map((app) => (
-              <tr key={app.id} className="hover:bg-accent/30">
-                <td className="px-3 py-2.5 font-mono text-xs font-semibold text-foreground">
+              <tr key={app.id} className="hover:bg-accent/30 transition-colors">
+                <td className="px-4 py-3 font-mono text-xs font-semibold text-foreground whitespace-nowrap">
                   {formatApprovalId(app.id)}
                 </td>
-                <td className="px-3 py-2.5 font-medium text-foreground break-words whitespace-normal">{app.projectName}</td>
-                <td className="px-3 py-2.5">
+                <td className="px-4 py-3 font-medium text-foreground break-words whitespace-normal">{app.projectName}</td>
+                <td className="px-4 py-3">
                   <span
                     className={cn(
                       "inline-flex items-center rounded-full px-2.5 py-0.5 text-[9px] font-bold uppercase tracking-wider leading-tight text-center break-words max-w-full",
@@ -2440,22 +2525,20 @@ function ApprovalsTab() {
                     {app.requestType}
                   </span>
                 </td>
-                <td className="whitespace-nowrap px-4 py-3.5">
+                <td className="px-4 py-3 whitespace-nowrap">
                   {app.requestedBy ? (
-                    <span
-                      className="inline-flex items-center gap-2.5 text-foreground transition-colors hover:text-primary"
-                    >
+                    <div className="flex items-center gap-2.5 min-w-0 text-foreground transition-colors hover:text-primary">
                       <Avatar name={app.requestedBy} size={28} />
-                      <span className="font-semibold">{app.requestedBy}</span>
-                    </span>
+                      <span className="font-semibold truncate" title={app.requestedBy}>{app.requestedBy}</span>
+                    </div>
                   ) : (
                     <span className="text-muted-foreground">—</span>
                   )}
                 </td>
-                <td className="px-3 py-2.5 text-xs tabular-nums text-muted-foreground">
+                <td className="px-4 py-3 text-xs tabular-nums text-muted-foreground whitespace-nowrap">
                   {formatToDayMonthYear(app.requestedDate)}
                 </td>
-                <td className="px-3 py-2.5">
+                <td className="px-4 py-3 whitespace-nowrap">
                   <span
                     className={cn(
                       "inline-flex rounded-full border px-2 py-0.5 text-[10px] font-medium capitalize",
@@ -2474,7 +2557,7 @@ function ApprovalsTab() {
                   </span>
                 </td>
                 {canManageApprovals && (
-                  <td className="px-3 py-2.5 text-right space-x-1 whitespace-nowrap">
+                  <td className="px-4 py-3 text-right space-x-1 whitespace-nowrap">
                     <button
                       onClick={() => setSelectedAppId(app.id)}
                       className={cn(
@@ -2592,7 +2675,7 @@ function ApprovalsTab() {
 
               </span>
 
-              <p className="text-sm text-foreground leading-relaxed font-medium">
+              <p className="whitespace-pre-line text-sm text-foreground leading-relaxed font-medium">
 
                 {selectedApproval.description}
 
@@ -2656,9 +2739,12 @@ function ApprovalsTab() {
               </div>
 
             )}
-            {/* Action Comments box: enabled when not Approved; locked when Approved */}
-            {canManageApprovals && (
-              selectedApproval.status !== "Approved" ? (
+            {/* Action Comments box: enabled when actionable; locked when Approved (or Rejected for manager change) */}
+            {canManageApprovals && (() => {
+              const isDecisionLocked =
+                selectedApproval.status === "Approved" ||
+                (selectedApproval.id.startsWith("APP-MGR-") && selectedApproval.status === "Rejected");
+              return !isDecisionLocked ? (
                 <div className="space-y-2 border-t border-border pt-3">
                   <label className="text-xs font-semibold text-foreground block">
                     Action Comments / Clarifications / Instructions{" "}
@@ -2673,14 +2759,23 @@ function ApprovalsTab() {
                   />
                 </div>
               ) : (
-                <div className="rounded-lg border border-success/30 bg-success/10 p-3 text-xs text-success flex items-center gap-2">
-                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                <div className={cn(
+                  "rounded-lg border p-3 text-xs flex items-center gap-2",
+                  selectedApproval.status === "Rejected"
+                    ? "border-destructive/30 bg-destructive/10 text-destructive"
+                    : "border-success/30 bg-success/10 text-success",
+                )}>
+                  {selectedApproval.status === "Rejected" ? (
+                    <XCircle className="h-4 w-4 shrink-0" />
+                  ) : (
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  )}
                   <span>
-                    This request has been <strong>Approved</strong>. Further action comments cannot be added.
+                    This request has been <strong>{selectedApproval.status}</strong>. Further action comments cannot be added.
                   </span>
                 </div>
-              )
-            )}
+              );
+            })()}
 
             {/* Audit Log History */}
             {selectedApproval.history && selectedApproval.history.length > 0 && (
@@ -2716,7 +2811,9 @@ function ApprovalsTab() {
               >
                 Close
               </button>
-              {canManageApprovals && selectedApproval.status !== "Approved" && (
+              {canManageApprovals &&
+                selectedApproval.status !== "Approved" &&
+                !(selectedApproval.id.startsWith("APP-MGR-") && selectedApproval.status === "Rejected") && (
                 <>
                   <button
                     onClick={() => handleAction("Hold")}
@@ -2776,7 +2873,7 @@ function MetricCard({ label, value, color }: { label: string; value: number; col
 
     >
 
-      <span className="text-[10px] font-bold uppercase tracking-wider opacity-85">{label}</span>
+      <span className="text-xs font-semibold opacity-85">{label}</span>
 
       <span className="text-xl font-extrabold tracking-tight mt-1">{value}</span>
 
@@ -3279,25 +3376,20 @@ function AlertsTab() {
     ];
   }, [allAlerts, projectsList, projFilter, clientFilter, prioFilter, typeFilter, statusFilter, alertSearchQuery]);
 
-  const alertStatusOptions = useMemo(() => {
-    const present = new Set<string>();
-    (allAlerts || []).forEach((alert) => {
-      if (!alertRowMatches(alert, "status")) return;
-      if (alert.status?.trim()) present.add(alert.status.trim());
-    });
-    const order = ["Open", "Acknowledged", "In Progress", "Waiting for Customer", "Resolved", "Closed"];
-    return [
-      ...order.filter((status) => present.has(status)),
-      ...Array.from(present).filter((status) => !order.includes(status)).sort((a, b) => a.localeCompare(b)),
-    ];
-  }, [allAlerts, projectsList, projFilter, clientFilter, prioFilter, typeFilter, statusFilter, alertSearchQuery]);
+  const alertStatusOptions = [
+    "Open",
+    "Acknowledged",
+    "In Progress",
+    "Waiting for Customer",
+    "Resolved",
+    "Closed",
+  ];
 
   useEffect(() => {
     if (typeFilter !== "all" && !alertTypes.includes(typeFilter)) setTypeFilter("all");
     if (projFilter !== "all" && !alertProjects.some((project) => project.id === projFilter)) setProjFilter("all");
     if (clientFilter !== "all" && !alertCustomers.some((client) => client.value === clientFilter)) setClientFilter("all");
     if (prioFilter !== "all" && !alertPriorityOptions.includes(prioFilter)) setPrioFilter("all");
-    if (statusFilter !== "all" && !alertStatusOptions.includes(statusFilter)) setStatusFilter("all");
   }, [
     alertTypes,
     typeFilter,
@@ -3307,8 +3399,6 @@ function AlertsTab() {
     clientFilter,
     alertPriorityOptions,
     prioFilter,
-    alertStatusOptions,
-    statusFilter,
   ]);
 
 
@@ -3404,7 +3494,7 @@ function AlertsTab() {
 
             <div className="flex flex-col gap-1">
 
-              <span className="text-[10px] font-bold text-muted-foreground uppercase">Project</span>
+              <span className="text-[11px] font-semibold text-muted-foreground">Project</span>
 
               <SearchableSelect
                 value={projFilter === "all" ? "" : projFilter}
@@ -3417,7 +3507,7 @@ function AlertsTab() {
 
             <div className="flex flex-col gap-1">
 
-              <span className="text-[10px] font-bold text-muted-foreground uppercase">
+              <span className="text-[11px] font-semibold text-muted-foreground">
 
                 Customer
 
@@ -3434,7 +3524,7 @@ function AlertsTab() {
 
             <div className="flex flex-col gap-1">
 
-              <span className="text-[10px] font-bold text-muted-foreground uppercase">
+              <span className="text-[11px] font-semibold text-muted-foreground">
 
                 Priority
 
@@ -3451,7 +3541,7 @@ function AlertsTab() {
 
             <div className="flex flex-col gap-1">
 
-              <span className="text-[10px] font-bold text-muted-foreground uppercase">
+              <span className="text-[11px] font-semibold text-muted-foreground">
 
                 Alert Type
 
@@ -3468,7 +3558,7 @@ function AlertsTab() {
 
             <div className="flex flex-col gap-1">
 
-              <span className="text-[10px] font-bold text-muted-foreground uppercase">Status</span>
+              <span className="text-[11px] font-semibold text-muted-foreground">Status</span>
 
               <SearchableSelect
                 value={statusFilter === "all" ? "" : statusFilter}
@@ -4841,7 +4931,7 @@ function NotificationsTab() {
 
         <div className="rounded-xl border border-blue-200 bg-blue-50/15 p-4 flex flex-col justify-between shadow-xs">
 
-          <span className="text-[10px] font-bold text-blue-600 uppercase tracking-wider">
+          <span className="text-xs font-semibold text-blue-600">
 
             Total Notifications
 
@@ -4857,7 +4947,7 @@ function NotificationsTab() {
 
         <div className="rounded-xl border border-amber-250 bg-amber-50/15 p-4 flex flex-col justify-between shadow-xs">
 
-          <span className="text-[10px] font-bold text-amber-600 uppercase tracking-wider">
+          <span className="text-xs font-semibold text-amber-600">
 
             Pending
 
@@ -4873,7 +4963,7 @@ function NotificationsTab() {
 
         <div className="rounded-xl border border-red-200 bg-red-50/15 p-4 flex flex-col justify-between shadow-xs">
 
-          <span className="text-[10px] font-bold text-red-600 uppercase tracking-wider">
+          <span className="text-xs font-semibold text-red-600">
 
             Critical Pending
 
@@ -4889,7 +4979,7 @@ function NotificationsTab() {
 
         <div className="rounded-xl border border-emerald-250 bg-emerald-50/15 p-4 flex flex-col justify-between shadow-xs">
 
-          <span className="text-[10px] font-bold text-emerald-600 uppercase tracking-wider">
+          <span className="text-xs font-semibold text-emerald-600">
 
             Archived
 
@@ -4955,7 +5045,7 @@ function NotificationsTab() {
 
           <div className="flex flex-col gap-1">
 
-            <span className="text-[9px] font-bold text-muted-foreground uppercase tracking-wider">
+            <span className="text-[11px] font-semibold text-muted-foreground">
 
               Notification Type
 
@@ -4974,7 +5064,7 @@ function NotificationsTab() {
 
           <div className="flex flex-col gap-1">
 
-            <span className="text-[9px] font-bold text-muted-foreground uppercase tracking-wider">
+            <span className="text-[11px] font-semibold text-muted-foreground">
 
               Priority
 
@@ -4993,7 +5083,7 @@ function NotificationsTab() {
 
           <div className="flex flex-col gap-1">
 
-            <span className="text-[9px] font-bold text-muted-foreground uppercase tracking-wider">
+            <span className="text-[11px] font-semibold text-muted-foreground">
 
               Date
 
@@ -5009,7 +5099,12 @@ function NotificationsTab() {
 
               placeholder="dd-mm-yyyy"
 
-              className="form-input rounded-md border border-border p-1.5 bg-card outline-none focus-visible:ring-1 focus-visible:ring-primary text-xs"
+              className={cn(
+                "h-9 w-full rounded-md border bg-card px-3 text-xs outline-none transition-all focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/20",
+                dateFilter
+                  ? "border-blue-500/50 bg-blue-500/5 font-medium text-foreground"
+                  : "border-input text-muted-foreground",
+              )}
 
             />
 
@@ -5019,7 +5114,7 @@ function NotificationsTab() {
 
           <div className="flex flex-col gap-1">
 
-            <span className="text-[9px] font-bold text-muted-foreground uppercase tracking-wider">
+            <span className="text-[11px] font-semibold text-muted-foreground">
 
               Status
 
@@ -5116,14 +5211,14 @@ function NotificationsTab() {
 
           <table className="w-full min-w-[1100px] table-fixed text-sm leading-relaxed text-left">
             <colgroup>
-              <col style={{ width: "24%" }} />
-              <col style={{ width: "16%" }} />
-              <col style={{ width: "14%" }} />
-              <col style={{ width: "12%" }} />
+              <col style={{ width: "21%" }} />
+              <col style={{ width: "15%" }} />
               <col style={{ width: "13%" }} />
-              <col style={{ width: "8%" }} />
-              <col style={{ width: "6%" }} />
+              <col style={{ width: "12%" }} />
+              <col style={{ width: "14%" }} />
+              <col style={{ width: "10%" }} />
               <col style={{ width: "7%" }} />
+              <col style={{ width: "8%" }} />
             </colgroup>
 
             <thead className="app-columns-head sticky top-0 z-10 bg-card/95 backdrop-blur-md text-left text-xs text-muted-foreground border-b border-border shadow-2xs">
@@ -5267,7 +5362,7 @@ function NotificationsTab() {
 
                     {/* Timestamp */}
 
-                    <td className="px-3 py-2.5 text-xs tabular-nums text-muted-foreground whitespace-nowrap font-mono">
+                    <td className="px-3 py-2.5 text-xs tabular-nums text-muted-foreground whitespace-nowrap">
 
                       {formatNotifTimestamp(n.createdAt)}
 
@@ -5436,6 +5531,12 @@ const NOTIFICATION_TYPES = [
   "Service Added",
 
   "Approval Request",
+  "Manager Change Approval",
+  "Manager Change Reminder",
+  "Manager Change Approved",
+  "Manager Change Rejected",
+  "Engagement Manager Changed",
+  "Sales Manager Changed",
 
   "Timesheet Submitted",
 
@@ -5450,6 +5551,8 @@ const NOTIFICATION_TYPES = [
   "Timesheet Submission Reminder",
 
   "Resource Allocation",
+  "Resource Allocation Approval",
+  "Resource Allocation Reminder",
 
   "Resource Removal",
 

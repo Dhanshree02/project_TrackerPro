@@ -5,6 +5,8 @@ import {
   Award,
   BookOpen,
   Building,
+  ChevronLeft,
+  ChevronRight,
   GraduationCap,
   Layers,
   MapPin,
@@ -40,6 +42,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { cn } from "@/lib/utils";
+import { paginateSlice, paginationRange, totalPageCount } from "@/lib/pagination";
 import {
   countResourceMasters,
   createAddressCityMaster,
@@ -146,7 +149,7 @@ export function ResourceMastersSection({ onCountChange }: ResourceMastersSection
     { id: "graduationDegrees", title: "Graduation Degree", icon: GraduationCap, count: snapshot?.graduationDegrees.length ?? 0 },
     { id: "postGraduationDegrees", title: "Post Graduation", icon: BookOpen, count: snapshot?.postGraduationDegrees.length ?? 0 },
     { id: "certifications", title: "Certifications", icon: Award, count: snapshot?.certifications.length ?? 0 },
-    { id: "addressCities", title: "Address City", icon: MapPin, count: snapshot?.addressCities.length ?? 0 },
+    { id: "addressCities", title: "Railway Station", icon: MapPin, count: snapshot?.addressCities.length ?? 0 },
   ];
 
   if (loading && !snapshot) {
@@ -248,9 +251,9 @@ export function ResourceMastersSection({ onCountChange }: ResourceMastersSection
         onDelete={(id, name) => runSave(() => deleteCertification(id), `Removed ${name}`)}
       />
       <NameMasterCard
-        title="Current Address - City"
-        singular="City"
-        description="Cities in the Current Address - City dropdown on Onboard New Employee."
+        title="Current address - Railway Station"
+        singular="Station"
+        description="Railway stations in the Current address - Railway Station dropdown on Onboard New Employee."
         placeholder="e.g. Andheri or Pune"
         icon={MapPin}
         items={snapshot.addressCities}
@@ -397,9 +400,9 @@ export function ResourceMastersSection({ onCountChange }: ResourceMastersSection
           )}
           {activeCategory === "addressCities" && (
             <NameMasterCard
-              title="Current Address - City"
-              singular="City"
-              description="Cities in the Current Address - City dropdown on Onboard New Employee."
+              title="Current address - Railway Station"
+              singular="Station"
+              description="Railway stations in the Current address - Railway Station dropdown on Onboard New Employee."
               placeholder="e.g. Andheri or Pune"
               icon={MapPin}
               items={snapshot.addressCities}
@@ -452,6 +455,8 @@ function NameMasterCard({
   const [editError, setEditError] = useState<string | null>(null);
   const [editSaving, setEditSaving] = useState(false);
   const [deleting, setDeleting] = useState<(NamedMaster | AddressCityMaster) | null>(null);
+  const [page, setPage] = useState(1);
+  const pageSize = 10;
 
   const filtered = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -461,6 +466,18 @@ function NameMasterCard({
       return item.name.toLowerCase().includes(query) || cityLine.toLowerCase().includes(query);
     });
   }, [items, searchQuery]);
+
+  const totalPages = totalPageCount(filtered.length, pageSize);
+  const currentPage = Math.min(page, totalPages);
+  const pagedItems = useMemo(
+    () => paginateSlice(filtered, currentPage, pageSize),
+    [filtered, currentPage],
+  );
+  const pageRange = paginationRange(currentPage, pageSize, filtered.length);
+
+  useEffect(() => {
+    setPage(1);
+  }, [searchQuery]);
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -550,9 +567,20 @@ function NameMasterCard({
         onSearch={setSearchQuery}
         placeholder={`Filter ${title.toLowerCase()}...`}
         empty={searchQuery ? "No matching master items found" : `No ${title.toLowerCase()} configured yet.`}
-        isExpanded={isExpanded}
+        pagination={
+          filtered.length > pageSize
+            ? {
+                from: pageRange.from,
+                to: pageRange.to,
+                total: filtered.length,
+                currentPage,
+                totalPages,
+                onPageChange: setPage,
+              }
+            : undefined
+        }
       >
-        {filtered.map((item) => {
+        {pagedItems.map((item) => {
           const cityLine = "line" in item ? item.line : undefined;
           return (
             <div
@@ -643,7 +671,7 @@ function MasterList({
   onSearch,
   placeholder,
   empty,
-  isExpanded,
+  pagination,
   children,
 }: {
   title: string;
@@ -652,7 +680,14 @@ function MasterList({
   onSearch: (value: string) => void;
   placeholder: string;
   empty: string;
-  isExpanded?: boolean;
+  pagination?: {
+    from: number;
+    to: number;
+    total: number;
+    currentPage: number;
+    totalPages: number;
+    onPageChange: (nextPage: number) => void;
+  };
   children: React.ReactNode;
 }) {
   const hasRows = count > 0;
@@ -682,13 +717,42 @@ function MasterList({
         </div>
       </div>
       {hasRows ? (
-        <div
-          className={cn(
-            "divide-y divide-border/60 overflow-y-auto rounded-lg border border-border/80",
-            isExpanded ? "max-h-96" : "max-h-64",
+        <div className="overflow-hidden rounded-lg border border-border/80">
+          <div className="divide-y divide-border/60">
+            {children}
+          </div>
+          {pagination && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 bg-muted/20 px-3 py-2 text-[11px] text-muted-foreground">
+              <span>
+                Showing <strong className="font-semibold text-foreground">{pagination.from}</strong>–
+                <strong className="font-semibold text-foreground">{pagination.to}</strong> of{" "}
+                <strong className="font-semibold text-foreground">{pagination.total}</strong>
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => pagination.onPageChange(Math.max(1, pagination.currentPage - 1))}
+                  disabled={pagination.currentPage <= 1}
+                  className="inline-flex items-center gap-1 rounded border border-input bg-card px-2 py-1 text-[11px] font-medium text-foreground hover:bg-accent disabled:pointer-events-none disabled:opacity-40"
+                >
+                  <ChevronLeft className="h-3 w-3" />
+                  Prev
+                </button>
+                <span className="px-1.5 font-semibold tabular-nums text-foreground">
+                  {pagination.currentPage} / {pagination.totalPages}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => pagination.onPageChange(Math.min(pagination.totalPages, pagination.currentPage + 1))}
+                  disabled={pagination.currentPage >= pagination.totalPages}
+                  className="inline-flex items-center gap-1 rounded border border-input bg-card px-2 py-1 text-[11px] font-medium text-foreground hover:bg-accent disabled:pointer-events-none disabled:opacity-40"
+                >
+                  Next
+                  <ChevronRight className="h-3 w-3" />
+                </button>
+              </div>
+            </div>
           )}
-        >
-          {children}
         </div>
       ) : (
         <div className="rounded-lg border border-dashed border-border/80 py-6 text-center text-xs text-muted-foreground">

@@ -66,4 +66,8 @@ public interface IProjectTeamMemberService
         Guid employeeId,
         Guid? projectId = null,
         CancellationToken ct = default);
+
+    Task<int> ProcessPendingAllocationEodRemindersAsync(
+        DateTime? utcNow = null,
+        CancellationToken ct = default);
 }

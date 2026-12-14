@@ -101,5 +101,11 @@ public sealed class UpdateClientRequestValidator : AbstractValidator<UpdateClien
         RuleFor(x => x.Status)
             .Must(s => s is null or "Active" or "Inactive" or "Onboarding")
             .WithMessage("Status must be Active, Inactive or Onboarding");
+        RuleFor(x => x.SubVentures).Must(s => s is null || s.Count <= 20)
+            .WithMessage("At most 20 sub-ventures per client");
+        RuleForEach(x => x.SubVentures).ChildRules(sv =>
+        {
+            sv.RuleFor(s => s.Name).NotEmpty().MaximumLength(255);
+        });
     }
 }

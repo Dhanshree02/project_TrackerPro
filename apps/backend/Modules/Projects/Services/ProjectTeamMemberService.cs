@@ -6,6 +6,7 @@ using PMS.API.Infrastructure.Persistence;
 using PMS.API.Modules.ActionCentre.DTOs;
 using PMS.API.Modules.ActionCentre.Models;
 using PMS.API.Modules.ActionCentre.Services;
+using PMS.API.Modules.Audit.Services;
 using PMS.API.Modules.Projects.DTOs;
 using PMS.API.Modules.Projects.Models;
 using PMS.API.Modules.Resources.Models;
@@ -22,7 +23,8 @@ public sealed class ProjectTeamMemberService(
     ISlaTrackingService slaTrackingService,
     ISlaRecipientResolver recipientResolver,
     IActionNotificationService notificationService,
-    ILogger<ProjectTeamMemberService> logger) : IProjectTeamMemberService
+    ILogger<ProjectTeamMemberService> logger,
+    IModuleActivityLogService? activityLogs = null) : IProjectTeamMemberService
 {
     public async Task<IReadOnlyList<ProjectTeamMemberDto>> ListAsync(
         Guid projectId,
@@ -111,6 +113,8 @@ public sealed class ProjectTeamMemberService(
                 e.WorkEmail.ToLower().Contains(s));
         }
 
+        var currentEmpId = (await FindCurrentEmployeeAsync(ct))?.Id;
+
         var items = await query
             .OrderBy(e => e.FirstName)
             .ThenBy(e => e.LastName)
@@ -126,7 +130,8 @@ public sealed class ProjectTeamMemberService(
             e.Designation?.Name,
             e.DepartmentId,
             e.Department?.Name ?? e.PmoDepartment,
-            e.SubDepartment)).ToList();
+            e.SubDepartment,
+            IsDirectReport: currentEmpId.HasValue && e.ReportingManagerId == currentEmpId.Value)).ToList();
     }
 
     public async Task<IReadOnlyList<EmployeeAllocationBookingDto>> ListOtherAllocationsAsync(
@@ -229,6 +234,18 @@ public sealed class ProjectTeamMemberService(
 
         entity.Employee = employee;
         entity.Department = employee.Department;
+        if (activityLogs is not null)
+        {
+            var groupLabel = isShadow ? "Shadow Team" : "Project Team";
+            await activityLogs.LogAsync(
+                AuditModuleNames.Projects,
+                groupLabel,
+                projectId.ToString(),
+                project.Name,
+                AuditActionNames.Created,
+                $"Added {employee.FirstName} {employee.LastName} to {groupLabel}.",
+                ct);
+        }
         return MapToDto(entity);
     }
 
@@ -305,6 +322,19 @@ public sealed class ProjectTeamMemberService(
 
         entity.UpdatedAtUtc = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
+        if (activityLogs is not null)
+        {
+            var groupLabel = entity.IsShadowTeam ? "Shadow Team" : "Project Team";
+            var empName = entity.Employee is not null ? $"{entity.Employee.FirstName} {entity.Employee.LastName}".Trim() : entity.EmployeeId.ToString();
+            await activityLogs.LogAsync(
+                AuditModuleNames.Projects,
+                groupLabel,
+                projectId.ToString(),
+                project.Name,
+                AuditActionNames.Updated,
+                $"Updated {groupLabel} allocation for {empName}.",
+                ct);
+        }
         return MapToDto(entity);
     }
 
@@ -334,6 +364,18 @@ public sealed class ProjectTeamMemberService(
 
         db.ProjectTeamMembers.Remove(entity);
         await db.SaveChangesAsync(ct);
+        if (activityLogs is not null)
+        {
+            var groupLabel = entity.IsShadowTeam ? "Shadow Team" : "Project Team";
+            await activityLogs.LogAsync(
+                AuditModuleNames.Projects,
+                groupLabel,
+                projectId.ToString(),
+                project.Name,
+                AuditActionNames.Deleted,
+                $"Removed member ({entity.EmployeeId}) from {groupLabel}.",
+                ct);
+        }
         return true;
     }
 
@@ -451,6 +493,18 @@ public sealed class ProjectTeamMemberService(
                         (m.MemberRole == ProjectMemberRoles.ProjectManager ||
                          m.MemberRole == ProjectMemberRoles.SeniorProjectManager))
             .ToListAsync(ct);
+
+        if (activityLogs is not null)
+        {
+            await activityLogs.LogAsync(
+                AuditModuleNames.Projects,
+                "Project Leadership",
+                projectId.ToString(),
+                project.Name,
+                AuditActionNames.Updated,
+                $"Updated project leadership assignments on '{project.Name}'.",
+                ct);
+        }
 
         return managers
             .OrderBy(TeamDisplayRank)
@@ -789,66 +843,102 @@ public sealed class ProjectTeamMemberService(
         var pending = await db.ProjectResourceAllocationRequests
             .FirstOrDefaultAsync(r => r.ProjectId == projectId && r.EmployeeId == request.EmployeeId && r.Status == "Pending" && r.DeletedAtUtc == null, ct);
 
-        var isDedicated = string.Equals(request.ResourceType, "Dedicated", StringComparison.OrdinalIgnoreCase);
-        var overlapsDedicated = await HasOverlappingDedicatedAsync(
-            projectId, request.EmployeeId, request.AllocationStartDate, request.AllocationEndDate, ct);
-        var dedicatedElsewhere = await HasDedicatedElsewhereAsync(projectId, request.EmployeeId, ct);
-        var requiresPmo = isDedicated || overlapsDedicated || dedicatedElsewhere;
+        var requester = await FindCurrentEmployeeAsync(ct);
+        var requesterId = requester?.Id;
+        var requesterName = requester != null
+            ? $"{requester.FirstName} {requester.LastName}".Trim()
+            : (!string.IsNullOrWhiteSpace(currentUser.Name) ? currentUser.Name : "Project Manager");
 
-        // Resolve candidate's Reporting Manager. A person with no manager falls back to one PMO or Admin.
-        Employee? reportingManager = null;
-        if (employee.ReportingManagerId is Guid mgrId && mgrId != Guid.Empty)
-        {
-            reportingManager = await db.Employees
-                .AsNoTracking()
-                .FirstOrDefaultAsync(e => e.Id == mgrId && e.DeletedAtUtc == null, ct);
-        }
+        // If the selected resource reports directly to the requester, they are already on the requester's team:
+        // add immediately with no SPM / HOD / PMO approval needed, unless RequireReportingManagerApproval is set
+        // (e.g. requests initiated from My Team -> Team Dashboard -> Request Allocation).
+        var isDirectReportOfRequester = ShouldTreatAsDirectReportImmediateApproval(
+            request.RequireReportingManagerApproval,
+            requesterId,
+            employee.ReportingManagerId);
 
-        if (reportingManager == null)
-        {
-            reportingManager = await db.Employees
-                .AsNoTracking()
-                .FirstOrDefaultAsync(e => (e.Role == "Admin" || (e.Role != null && e.Role.Contains("PMO"))) && e.DeletedAtUtc == null, ct);
-        }
-
+        const bool requiresPmo = false;
         Guid? approverId;
         string approverName;
 
-        if (requiresPmo)
+        if (isDirectReportOfRequester)
         {
-            approverId = null;
-            approverName = "PMO and Admin";
+            approverId = requesterId;
+            approverName = requesterName;
         }
         else
         {
-            approverId = reportingManager?.Id;
-            approverName = reportingManager != null ? $"{reportingManager.FirstName} {reportingManager.LastName}".Trim() : "Reporting Manager";
-        }
+            Employee? reportingManager = null;
+            if (employee.ReportingManagerId is Guid mgrId && mgrId != Guid.Empty)
+            {
+                reportingManager = await db.Employees
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(e => e.Id == mgrId && e.DeletedAtUtc == null, ct);
+            }
 
-        var requester = await FindCurrentEmployeeAsync(ct);
-        var requesterId = requester?.Id;
-        var requesterName = requester != null ? $"{requester.FirstName} {requester.LastName}".Trim() : (!string.IsNullOrWhiteSpace(currentUser.Name) ? currentUser.Name : "Project Manager");
+            if (reportingManager == null)
+            {
+                var projectSpmId = await db.ProjectTeamMembers
+                    .AsNoTracking()
+                    .Where(m => m.ProjectId == projectId
+                        && m.DeletedAtUtc == null
+                        && (m.MemberRole == ProjectMemberRoles.SeniorProjectManager || m.MemberRole == "Senior Project Manager"))
+                    .Select(m => (Guid?)m.EmployeeId)
+                    .FirstOrDefaultAsync(ct);
+
+                if (projectSpmId.HasValue)
+                {
+                    reportingManager = await db.Employees
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(e => e.Id == projectSpmId.Value && e.DeletedAtUtc == null, ct);
+                }
+            }
+
+            if (reportingManager == null)
+            {
+                reportingManager = await db.Employees
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(e => e.Role == "Admin" && e.DeletedAtUtc == null, ct);
+            }
+
+            approverId = reportingManager?.Id;
+            approverName = reportingManager != null
+                ? $"{reportingManager.FirstName} {reportingManager.LastName}".Trim()
+                : "Reporting Manager";
+        }
 
         var allocReqId = Guid.NewGuid();
         var allocTaskCode = $"ALLOC-{allocReqId.ToString()[..8].ToUpper()}";
         var billability = isShadow ? "Non-Billable" : NormalizeBillability(request.Billability);
         var resourceType = isShadow ? "Shared Resource" : NormalizeResourceType(request.ResourceType);
         var isTeamLead = !isShadow && request.IsTeamLead;
+        var initialStatus = isDirectReportOfRequester ? "Approved" : "Pending";
+
+        var historyComment = request.Notes ?? (isDirectReportOfRequester
+            ? $"Added directly to team by reporting manager {requesterName} (no additional approval required)"
+            : $"Resource allocation approval request submitted to {approverName}");
 
         var history = new[]
         {
             new
             {
-                status = "Pending",
+                status = initialStatus,
                 at = DateTime.UtcNow.ToString("o"),
                 updatedBy = requesterName,
-                comment = request.Notes ?? (requiresPmo
-                    ? !isDedicated && (overlapsDedicated || dedicatedElsewhere)
-                        ? "This person is Dedicated on another project, so this request was submitted to PMO and Admin"
-                        : "Dedicated resource allocation approval request submitted to PMO and Admin"
-                    : "Resource allocation approval request submitted to the reporting manager")
+                comment = historyComment
             }
         };
+
+        object? initialComment = string.IsNullOrWhiteSpace(request.Notes)
+            ? null
+            : new
+            {
+                id = Guid.NewGuid().ToString("N"),
+                authorId = requesterId?.ToString() ?? "",
+                authorName = requesterName,
+                text = request.Notes.Trim(),
+                at = DateTime.UtcNow.ToString("o")
+            };
 
         ProjectResourceAllocationRequest entity;
         if (pending != null)
@@ -865,9 +955,15 @@ public sealed class ProjectTeamMemberService(
             entity.ResourceType = resourceType;
             entity.IsShadowTeam = isShadow;
             entity.RequiresPmoApproval = requiresPmo;
+            entity.Status = initialStatus;
+            entity.RequestedByEmployeeId = requesterId;
+            entity.RequestedByName = requesterName;
             entity.ApproverEmployeeId = approverId;
             entity.ApproverName = approverName;
+            entity.LastEodReminderSentAtUtc = isDirectReportOfRequester ? entity.LastEodReminderSentAtUtc : null;
             entity.UpdatedAtUtc = DateTime.UtcNow;
+            if (initialComment != null)
+                entity.CommentsJson = AppendHistory(entity.CommentsJson, initialComment);
             entity.HistoryJson = AppendHistory(entity.HistoryJson, history[0]);
         }
         else
@@ -886,47 +982,117 @@ public sealed class ProjectTeamMemberService(
                 ResourceType = resourceType,
                 IsShadowTeam = isShadow,
                 RequiresPmoApproval = requiresPmo,
-                Status = "Pending",
+                Status = initialStatus,
                 RequestedByEmployeeId = requesterId,
                 RequestedByName = requesterName,
                 ApproverEmployeeId = approverId,
                 ApproverName = approverName,
-                CommentsJson = "[]",
+                CommentsJson = initialComment != null ? JsonSerializer.Serialize(new[] { initialComment }) : "[]",
                 HistoryJson = JsonSerializer.Serialize(history)
             };
             db.ProjectResourceAllocationRequests.Add(entity);
         }
 
-        // Dispatch Notification: PMO for dedicated resources, Reporting Manager for shared resources
+        if (isDirectReportOfRequester)
+        {
+            await CommitApprovedTeamMemberAsync(
+                project,
+                projectId,
+                employee.Id,
+                employee.DepartmentId,
+                entity.SubDepartment,
+                request.AllocationStartDate,
+                request.AllocationEndDate,
+                billability,
+                isTeamLead,
+                resourceType,
+                isShadow,
+                ct);
+        }
+
+        // Dispatch notifications:
+        // - If pending approval (cross-team): send "Resource Allocation Approval" ONLY to the Reporting Manager / fallback approver.
+        // - Always send informational "Resource Allocation" notification (never an approval item) to PMO.
         var candidateName = $"{employee.FirstName} {employee.LastName}".Trim();
         var durationStr = $"{request.AllocationStartDate:dd/MM/yyyy} to {request.AllocationEndDate:dd/MM/yyyy}";
-        var notifTitle = $"Resource Allocation Request: {candidateName} — {project.Name}";
-
         var createdNotifs = new List<ActionNotification>();
+        var pmoRecipients = await GetPmoNotificationRecipientIdsAsync(ct);
 
-        if (requiresPmo)
+        if (isDirectReportOfRequester)
         {
-            var pmoRecipients = new HashSet<Guid>();
-            var pmoEmps = await db.Employees
-                .AsNoTracking()
-                .Where(e => e.DeletedAtUtc == null &&
-                    ((e.Role != null && e.Role.Contains("PMO")) ||
-                     (e.SubDepartment != null && e.SubDepartment.ToLower().Contains("pmo")) ||
-                     e.Role == "Admin"))
-                .Select(e => e.Id)
-                .ToListAsync(ct);
-            foreach (var pe in pmoEmps) pmoRecipients.Add(pe);
-
-            var pmoReason = !isDedicated && (overlapsDedicated || dedicatedElsewhere)
-                ? $"Requested shared resource {candidateName} while they are Dedicated on another project ({billability}, Duration: {durationStr}) for {project.Name}. Pending PMO and Admin approval"
-                : $"Requested dedicated resource {candidateName} ({billability}, Duration: {durationStr}) for {project.Name}. Pending PMO and Admin approval";
+            var candidateNotif = new ActionNotification
+            {
+                Id = Guid.NewGuid(),
+                RecipientEmployeeId = employee.Id,
+                ProjectId = projectId,
+                ProjectCode = project.ProjectCode,
+                ProjectName = project.Name,
+                Title = $"Resource Allocation Approved: You have been assigned to {project.Name}",
+                Type = "Resource Allocation",
+                Priority = "Low",
+                Status = "Approved",
+                Unread = true,
+                RaisedByEmployeeId = requesterId,
+                RaisedByName = requesterName,
+                RelatedTask = allocTaskCode,
+                HistoryJson = JsonSerializer.Serialize(new[]
+                {
+                    new
+                    {
+                        action = $"Assigned to {project.Name} ({resourceType}, {billability}, Duration: {durationStr}) by {requesterName}",
+                        date = DateTime.UtcNow.ToString("yyyy-MM-dd"),
+                        time = DateTime.UtcNow.ToString("HH:mm:ss"),
+                        by = requesterName,
+                        status = "Approved"
+                    }
+                })
+            };
+            db.ActionNotifications.Add(candidateNotif);
+            createdNotifs.Add(candidateNotif);
 
             foreach (var pmoRecip in pmoRecipients)
             {
-                var pmoNotif = new ActionNotification
+                if (pmoRecip == employee.Id) continue;
+                var pmoInfoNotif = new ActionNotification
                 {
                     Id = Guid.NewGuid(),
                     RecipientEmployeeId = pmoRecip,
+                    ProjectId = projectId,
+                    ProjectCode = project.ProjectCode,
+                    ProjectName = project.Name,
+                    Title = $"Resource Allocation Request: {candidateName} — {project.Name}",
+                    Type = "Resource Allocation",
+                    Priority = "Low",
+                    Status = "Approved",
+                    Unread = true,
+                    RaisedByEmployeeId = requesterId,
+                    RaisedByName = requesterName,
+                    RelatedTask = allocTaskCode,
+                    HistoryJson = JsonSerializer.Serialize(new[]
+                    {
+                        new
+                        {
+                            action = $"{requesterName} added direct report {candidateName} ({resourceType}, {billability}, Duration: {durationStr}) to {project.Name}.",
+                            date = DateTime.UtcNow.ToString("yyyy-MM-dd"),
+                            time = DateTime.UtcNow.ToString("HH:mm:ss"),
+                            by = requesterName,
+                            status = "Approved"
+                        }
+                    })
+                };
+                db.ActionNotifications.Add(pmoInfoNotif);
+                createdNotifs.Add(pmoInfoNotif);
+            }
+        }
+        else
+        {
+            var notifTitle = $"Resource Allocation Request: {candidateName} — {project.Name}";
+            if (approverId.HasValue && approverId != Guid.Empty)
+            {
+                var approvalNotif = new ActionNotification
+                {
+                    Id = Guid.NewGuid(),
+                    RecipientEmployeeId = approverId.Value,
                     ProjectId = projectId,
                     ProjectCode = project.ProjectCode,
                     ProjectName = project.Name,
@@ -942,7 +1108,7 @@ public sealed class ProjectTeamMemberService(
                     {
                         new
                         {
-                            action = pmoReason,
+                            action = $"Requested {candidateName} ({resourceType}, {billability}, Duration: {durationStr}) for {project.Name} by {requesterName}",
                             date = DateTime.UtcNow.ToString("yyyy-MM-dd"),
                             time = DateTime.UtcNow.ToString("HH:mm:ss"),
                             by = requesterName,
@@ -950,65 +1116,78 @@ public sealed class ProjectTeamMemberService(
                         }
                     })
                 };
-                db.ActionNotifications.Add(pmoNotif);
-                createdNotifs.Add(pmoNotif);
+                db.ActionNotifications.Add(approvalNotif);
+                createdNotifs.Add(approvalNotif);
             }
-        }
-        else
-        {
-            var notif = new ActionNotification
-            {
-                Id = Guid.NewGuid(),
-                RecipientEmployeeId = approverId ?? Guid.Empty,
-                ProjectId = projectId,
-                ProjectCode = project.ProjectCode,
-                ProjectName = project.Name,
-                Title = notifTitle,
-                Type = "Resource Allocation Approval",
-                Priority = "Medium",
-                Status = "Pending",
-                Unread = true,
-                RaisedByEmployeeId = requesterId,
-                RaisedByName = requesterName,
-                RelatedTask = allocTaskCode,
-                HistoryJson = JsonSerializer.Serialize(new[]
-                {
-                    new
-                    {
-                        action = $"Requested {candidateName} ({resourceType}, {billability}, Duration: {durationStr}) for {project.Name} by {requesterName}",
-                        date = DateTime.UtcNow.ToString("yyyy-MM-dd"),
-                        time = DateTime.UtcNow.ToString("HH:mm:ss"),
-                        by = requesterName,
-                        status = "Pending"
-                    }
-                })
-            };
 
-            if (approverId.HasValue && approverId != Guid.Empty)
+            foreach (var pmoRecip in pmoRecipients)
             {
-                db.ActionNotifications.Add(notif);
-                createdNotifs.Add(notif);
+                if (approverId.HasValue && pmoRecip == approverId.Value) continue;
+                var pmoInfoNotif = new ActionNotification
+                {
+                    Id = Guid.NewGuid(),
+                    RecipientEmployeeId = pmoRecip,
+                    ProjectId = projectId,
+                    ProjectCode = project.ProjectCode,
+                    ProjectName = project.Name,
+                    Title = notifTitle,
+                    Type = "Resource Allocation",
+                    Priority = "Medium",
+                    Status = "Pending",
+                    Unread = true,
+                    RaisedByEmployeeId = requesterId,
+                    RaisedByName = requesterName,
+                    RelatedTask = allocTaskCode,
+                    HistoryJson = JsonSerializer.Serialize(new[]
+                    {
+                        new
+                        {
+                            action = $"Resource allocation request raised for {candidateName} ({resourceType}, {billability}, Duration: {durationStr}) on {project.Name} by {requesterName}. Sent to {approverName} for approval.",
+                            date = DateTime.UtcNow.ToString("yyyy-MM-dd"),
+                            time = DateTime.UtcNow.ToString("HH:mm:ss"),
+                            by = requesterName,
+                            status = "Pending"
+                        }
+                    })
+                };
+                db.ActionNotifications.Add(pmoInfoNotif);
+                createdNotifs.Add(pmoInfoNotif);
             }
         }
 
         await db.SaveChangesAsync(ct);
 
-        try
+        if (!isDirectReportOfRequester)
         {
-            await slaTrackingService.StartTrackingAsync(new SlaStartTrackingRequest(
-                Module: "Team",
-                ActivityType: "Resource Allocation Approval",
-                EntityId: allocReqId,
-                EntityReference: allocTaskCode,
-                Stage: "Pending",
-                Priority: SlaPriority.High,
-                RecipientEmployeeId: approverId,
-                ProjectId: projectId
-            ), ct);
+            try
+            {
+                await slaTrackingService.StartTrackingAsync(new SlaStartTrackingRequest(
+                    Module: "Team",
+                    ActivityType: "Resource Allocation Approval",
+                    EntityId: allocReqId,
+                    EntityReference: allocTaskCode,
+                    Stage: "Pending",
+                    Priority: SlaPriority.High,
+                    RecipientEmployeeId: approverId,
+                    ProjectId: projectId
+                ), ct);
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "[ProjectTeamMember] Failed to start SLA tracking for allocation {AllocId}", allocReqId);
+            }
         }
-        catch (Exception ex)
+        else if (activityLogs is not null)
         {
-            logger.LogWarning(ex, "[ProjectTeamMember] Failed to start SLA tracking for allocation {AllocId}", allocReqId);
+            var groupLabel = isShadow ? "Shadow Team" : "Project Team";
+            await activityLogs.LogAsync(
+                AuditModuleNames.Projects,
+                groupLabel,
+                projectId.ToString(),
+                project.Name,
+                AuditActionNames.Created,
+                $"Directly added reporting team member {candidateName} to {groupLabel}.",
+                ct);
         }
 
         entity.Project = project;
@@ -1029,13 +1208,10 @@ public sealed class ProjectTeamMemberService(
     {
         var currentEmp = await FindCurrentEmployeeAsync(ct);
         var currentEmpId = currentEmp?.Id;
-        var isPmoAudience = currentUser.Role is "Admin" or "SuperAdmin"
-            || (currentUser.Role != null && currentUser.Role.Contains("PMO"))
+        // Only Admin / SuperAdmin retain system-wide approval visibility; PMO only receives notifications.
+        var isAdminUser = currentUser.Role is "Admin" or "SuperAdmin"
             || string.Equals(currentUser.Email, "admin@talakunchi.com", StringComparison.OrdinalIgnoreCase)
-            || (currentEmp != null && (
-                (currentEmp.Role != null && currentEmp.Role.Contains("PMO")) ||
-                (currentEmp.SubDepartment != null && currentEmp.SubDepartment.Contains("pmo", StringComparison.OrdinalIgnoreCase)) ||
-                string.Equals(currentEmp.Role, "Admin", StringComparison.OrdinalIgnoreCase)));
+            || (currentEmp != null && string.Equals(currentEmp.Role, "Admin", StringComparison.OrdinalIgnoreCase));
 
         var allRequests = await db.ProjectResourceAllocationRequests
             .Include(r => r.Project)
@@ -1049,12 +1225,10 @@ public sealed class ProjectTeamMemberService(
 
         var filtered = allRequests.Where(r =>
         {
+            if (isAdminUser) return true;
+
             var namedApprover = (currentEmpId.HasValue && r.ApproverEmployeeId == currentEmpId.Value)
                 || (currentUser.UserId.HasValue && r.ApproverEmployeeId == currentUser.UserId.Value);
-            var routedToPmo = r.RequiresPmoApproval
-                || string.Equals(r.ResourceType, "Dedicated", StringComparison.OrdinalIgnoreCase);
-            if (routedToPmo) return isPmoAudience || namedApprover;
-
             var isReportingManager = (currentEmpId.HasValue && r.Employee != null && r.Employee.ReportingManagerId == currentEmpId.Value)
                 || (currentUser.UserId.HasValue && r.Employee != null && r.Employee.ReportingManagerId == currentUser.UserId.Value);
             return namedApprover || isReportingManager;
@@ -1251,59 +1425,19 @@ public sealed class ProjectTeamMemberService(
 
         if (mappedStatus == "Approved")
         {
-            var alreadyInTeam = await db.ProjectTeamMembers
-                .AnyAsync(m => m.ProjectId == effectiveProjectId && m.EmployeeId == entity.EmployeeId && m.DeletedAtUtc == null, ct);
-
-            if (!alreadyInTeam)
-            {
-                var teamMember = new ProjectTeamMember
-                {
-                    Id = Guid.NewGuid(),
-                    ProjectId = effectiveProjectId,
-                    EmployeeId = entity.EmployeeId,
-                    DepartmentId = entity.DepartmentId,
-                    SubDepartment = entity.SubDepartment,
-                    AllocationStartDate = entity.AllocationStartDate,
-                    AllocationEndDate = entity.AllocationEndDate,
-                    Billability = entity.Billability,
-                    IsTeamLead = entity.IsTeamLead,
-                    ResourceType = entity.ResourceType,
-                    IsShadowTeam = entity.IsShadowTeam,
-                    MemberRole = entity.IsShadowTeam ? ProjectMemberRoles.ShadowTeam : ProjectMemberRoles.ProjectTeam,
-                    IsCurrentlyWorking = true
-                };
-                db.ProjectTeamMembers.Add(teamMember);
-
-                if (entity.IsTeamLead)
-                {
-                    if (project != null)
-                    {
-                        project.TeamLeadId = entity.EmployeeId;
-                        project.UpdatedAtUtc = DateTime.UtcNow;
-                    }
-                }
-
-                TrySyncTeamMemberToOtherDatabase(teamMember);
-            }
-
-            // Dedicated on this project leaves every other team row in place.
-            // Those rows stay Dedicated or Shared, and show as not currently working.
-            if (string.Equals(entity.ResourceType, "Dedicated", StringComparison.OrdinalIgnoreCase))
-            {
-                var otherMemberships = await db.ProjectTeamMembers
-                    .Where(m => m.EmployeeId == entity.EmployeeId &&
-                                m.ProjectId != effectiveProjectId &&
-                                m.DeletedAtUtc == null &&
-                                (m.MemberRole == ProjectMemberRoles.ProjectTeam || m.MemberRole == ProjectMemberRoles.ShadowTeam))
-                    .ToListAsync(ct);
-
-                foreach (var prior in otherMemberships)
-                {
-                    prior.IsCurrentlyWorking = false;
-                    prior.UpdatedAtUtc = DateTime.UtcNow;
-                    TrySyncTeamMemberToOtherDatabase(prior);
-                }
-            }
+            await CommitApprovedTeamMemberAsync(
+                project,
+                effectiveProjectId,
+                entity.EmployeeId,
+                entity.DepartmentId,
+                entity.SubDepartment,
+                entity.AllocationStartDate,
+                entity.AllocationEndDate,
+                entity.Billability,
+                entity.IsTeamLead,
+                entity.ResourceType,
+                entity.IsShadowTeam,
+                ct);
         }
 
         if (mappedStatus == "Approved" || mappedStatus == "Rejected")
@@ -1347,7 +1481,7 @@ public sealed class ProjectTeamMemberService(
         project ??= await db.Projects.Include(p => p.Client).FirstOrDefaultAsync(p => p.Id == projId, ct);
         if (project?.Client == null && project?.ClientId != null && project.ClientId != Guid.Empty)
         {
-            project.Client = await db.Clients.FirstOrDefaultAsync(c => c.Id == project.ClientId, ct);
+            project.Client = await db.Clients.FirstOrDefaultAsync(c => c.Id == project.ClientId && c.DeletedAtUtc == null, ct);
         }
 
         // 1. Assigned Project Manager(s)
@@ -1362,6 +1496,17 @@ public sealed class ProjectTeamMemberService(
             .Select(tm => tm.EmployeeId)
             .ToListAsync(ct);
         foreach (var id in pmTeamMembers) recipientIds.Add(id);
+
+        // 1b. Assigned Senior Project Manager(s)
+        var spmTeamMembers = await db.ProjectTeamMembers
+            .AsNoTracking()
+            .Where(tm => tm.ProjectId == projId && tm.DeletedAtUtc == null &&
+                         (tm.MemberRole == ProjectMemberRoles.SeniorProjectManager ||
+                          tm.MemberRole == "SPM" ||
+                          tm.MemberRole == "Senior Project Manager"))
+            .Select(tm => tm.EmployeeId)
+            .ToListAsync(ct);
+        foreach (var id in spmTeamMembers) recipientIds.Add(id);
 
         // 2. Assigned Engagement Manager(s) of the project (You can see him into the WBS)
         if (project?.EngagementManagerId.HasValue == true && project.EngagementManagerId.Value != Guid.Empty)
@@ -1555,6 +1700,98 @@ public sealed class ProjectTeamMemberService(
         r.CommentsJson,
         r.HistoryJson,
         r.CreatedAtUtc);
+
+    private async Task CommitApprovedTeamMemberAsync(
+        Project? project,
+        Guid projectId,
+        Guid employeeId,
+        Guid? departmentId,
+        string? subDepartment,
+        DateOnly allocationStartDate,
+        DateOnly allocationEndDate,
+        string billability,
+        bool isTeamLead,
+        string resourceType,
+        bool isShadowTeam,
+        CancellationToken ct)
+    {
+        var alreadyInTeam = await db.ProjectTeamMembers
+            .AnyAsync(m => m.ProjectId == projectId && m.EmployeeId == employeeId && m.DeletedAtUtc == null, ct);
+
+        if (!alreadyInTeam)
+        {
+            var teamMember = new ProjectTeamMember
+            {
+                Id = Guid.NewGuid(),
+                ProjectId = projectId,
+                EmployeeId = employeeId,
+                DepartmentId = departmentId,
+                SubDepartment = subDepartment,
+                AllocationStartDate = allocationStartDate,
+                AllocationEndDate = allocationEndDate,
+                Billability = billability,
+                IsTeamLead = isTeamLead,
+                ResourceType = resourceType,
+                IsShadowTeam = isShadowTeam,
+                MemberRole = isShadowTeam ? ProjectMemberRoles.ShadowTeam : ProjectMemberRoles.ProjectTeam,
+                IsCurrentlyWorking = true
+            };
+            db.ProjectTeamMembers.Add(teamMember);
+
+            if (isTeamLead && project != null)
+            {
+                project.TeamLeadId = employeeId;
+                project.UpdatedAtUtc = DateTime.UtcNow;
+            }
+
+            TrySyncTeamMemberToOtherDatabase(teamMember);
+        }
+
+        // Dedicated on this project leaves every other team row in place.
+        // Those rows stay Dedicated or Shared, and show as not currently working.
+        if (string.Equals(resourceType, "Dedicated", StringComparison.OrdinalIgnoreCase))
+        {
+            var otherMemberships = await db.ProjectTeamMembers
+                .Where(m => m.EmployeeId == employeeId &&
+                            m.ProjectId != projectId &&
+                            m.DeletedAtUtc == null &&
+                            (m.MemberRole == ProjectMemberRoles.ProjectTeam || m.MemberRole == ProjectMemberRoles.ShadowTeam))
+                .ToListAsync(ct);
+
+            foreach (var prior in otherMemberships)
+            {
+                prior.IsCurrentlyWorking = false;
+                prior.UpdatedAtUtc = DateTime.UtcNow;
+                TrySyncTeamMemberToOtherDatabase(prior);
+            }
+        }
+    }
+
+    private async Task<HashSet<Guid>> GetPmoNotificationRecipientIdsAsync(CancellationToken ct)
+    {
+        var recipients = new HashSet<Guid>();
+        var pmoEmps = await db.Employees
+            .AsNoTracking()
+            .Where(e => e.DeletedAtUtc == null &&
+                ((e.Role != null && e.Role.Contains("PMO")) ||
+                 (e.SubDepartment != null && e.SubDepartment.ToLower().Contains("pmo"))))
+            .Select(e => e.Id)
+            .ToListAsync(ct);
+        foreach (var id in pmoEmps) recipients.Add(id);
+
+        var pmoUsers = await db.Users
+            .AsNoTracking()
+            .Include(u => u.Role)
+            .Where(u => u.IsActive && u.DeletedAtUtc == null && u.Role != null && u.Role.Name.ToUpper() == "PMO")
+            .Select(u => u.EmployeeId)
+            .ToListAsync(ct);
+        foreach (var empIdStr in pmoUsers)
+        {
+            if (Guid.TryParse(empIdStr, out var empGuid)) recipients.Add(empGuid);
+        }
+
+        return recipients;
+    }
 
     private async Task<Employee?> FindCurrentEmployeeAsync(CancellationToken ct)
     {
@@ -1906,6 +2143,170 @@ public sealed class ProjectTeamMemberService(
             tasks,
             projectsList
         );
+    }
+
+    public async Task<int> ProcessPendingAllocationEodRemindersAsync(
+        DateTime? utcNow = null,
+        CancellationToken ct = default)
+    {
+        var nowUtc = utcNow ?? DateTime.UtcNow;
+        var ist = ResolveIstTimeZone();
+        var todayIst = TimeZoneInfo.ConvertTimeFromUtc(nowUtc, ist).Date;
+
+        var pendingRequests = await db.ProjectResourceAllocationRequests
+            .Include(r => r.Project)
+            .Include(r => r.Employee)
+            .Where(r => r.DeletedAtUtc == null && r.Status == "Pending" && r.CreatedAtUtc <= nowUtc)
+            .OrderBy(r => r.CreatedAtUtc)
+            .ToListAsync(ct);
+
+        if (pendingRequests.Count == 0)
+        {
+            return 0;
+        }
+
+        var activeEmployeeIds = await db.Employees
+            .AsNoTracking()
+            .Where(e => e.DeletedAtUtc == null)
+            .Select(e => e.Id)
+            .ToHashSetAsync(ct);
+
+        var createdNotifs = new List<ActionNotification>();
+        var remindedCount = 0;
+
+        foreach (var req in pendingRequests)
+        {
+            if (!ShouldSendAllocationEodReminder(req.Status, req.CreatedAtUtc, req.LastEodReminderSentAtUtc, nowUtc, ist))
+            {
+                continue;
+            }
+
+            var targetApproverId = req.ApproverEmployeeId.HasValue && req.ApproverEmployeeId.Value != Guid.Empty
+                ? req.ApproverEmployeeId.Value
+                : (req.Employee?.ReportingManagerId ?? Guid.Empty);
+
+            if (targetApproverId == Guid.Empty || !activeEmployeeIds.Contains(targetApproverId))
+            {
+                continue;
+            }
+
+            var projName = req.Project?.Name ?? "Project";
+            var candidateName = req.Employee != null ? FullName(req.Employee) : "Resource";
+            var approverLabel = !string.IsNullOrWhiteSpace(req.ApproverName) ? req.ApproverName! : "Reporting Manager";
+            var allocTaskCode = $"ALLOC-{req.Id.ToString()[..8].ToUpper()}";
+            var durationStr = $"{req.AllocationStartDate:dd/MM/yyyy} to {req.AllocationEndDate:dd/MM/yyyy}";
+            var requesterDisplay = !string.IsNullOrWhiteSpace(req.RequestedByName) ? req.RequestedByName! : "Requester";
+
+            var notif = new ActionNotification
+            {
+                Id = Guid.NewGuid(),
+                RecipientEmployeeId = targetApproverId,
+                ProjectId = req.ProjectId,
+                ProjectCode = req.Project?.ProjectCode,
+                ProjectName = projName,
+                Title = $"EOD Reminder: Resource allocation approval pending for {candidateName} ({projName})",
+                Type = "Resource Allocation Reminder",
+                Priority = "High",
+                Status = "Pending",
+                Unread = true,
+                RaisedByEmployeeId = req.RequestedByEmployeeId,
+                RaisedByName = "System / EOD Reminder",
+                RelatedTask = allocTaskCode,
+                CreatedAtUtc = nowUtc,
+                HistoryJson = JsonSerializer.Serialize(new[]
+                {
+                    new
+                    {
+                        action = $"EOD Reminder: Resource allocation request for {candidateName} ({req.ResourceType}, {req.Billability}, Duration: {durationStr}) on {projName} (requested by {requesterDisplay}) is still Pending. Please approve or reject it in Action Center.",
+                        date = TimeZoneInfo.ConvertTimeFromUtc(nowUtc, ist).ToString("yyyy-MM-dd"),
+                        time = TimeZoneInfo.ConvertTimeFromUtc(nowUtc, ist).ToString("HH:mm:ss"),
+                        by = "System / EOD Reminder",
+                        status = "Pending"
+                    }
+                })
+            };
+
+            db.ActionNotifications.Add(notif);
+            createdNotifs.Add(notif);
+
+            if (!req.ApproverEmployeeId.HasValue || req.ApproverEmployeeId.Value == Guid.Empty)
+            {
+                req.ApproverEmployeeId = targetApproverId;
+            }
+            req.LastEodReminderSentAtUtc = nowUtc;
+            req.UpdatedAtUtc = nowUtc;
+            req.HistoryJson = AppendHistory(req.HistoryJson, new
+            {
+                status = req.Status,
+                at = nowUtc.ToString("o"),
+                updatedBy = "System / EOD Reminder",
+                comment = $"EOD reminder sent to {approverLabel} for pending status ({todayIst:dd-MM-yyyy})."
+            });
+
+            remindedCount++;
+        }
+
+        if (remindedCount > 0)
+        {
+            await db.SaveChangesAsync(ct);
+            TrySyncNotificationsToOtherDatabase(createdNotifs);
+        }
+
+        return remindedCount;
+    }
+
+    internal static bool ShouldTreatAsDirectReportImmediateApproval(
+        bool requireReportingManagerApproval,
+        Guid? requesterId,
+        Guid? reportingManagerId)
+        => !requireReportingManagerApproval
+           && requesterId.HasValue
+           && reportingManagerId.HasValue
+           && reportingManagerId.Value == requesterId.Value;
+
+    internal static bool ShouldSendAllocationEodReminder(
+        string? status,
+        DateTime createdAtUtc,
+        DateTime? lastEodReminderSentAtUtc,
+        DateTime nowUtc,
+        TimeZoneInfo? timeZone = null)
+    {
+        if (!string.Equals(status?.Trim(), "Pending", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (createdAtUtc > nowUtc)
+        {
+            return false;
+        }
+
+        var tz = timeZone ?? ResolveIstTimeZone();
+        var todayLocal = TimeZoneInfo.ConvertTimeFromUtc(nowUtc, tz).Date;
+
+        if (lastEodReminderSentAtUtc.HasValue)
+        {
+            var lastSentLocalDate = TimeZoneInfo.ConvertTimeFromUtc(lastEodReminderSentAtUtc.Value, tz).Date;
+            if (lastSentLocalDate >= todayLocal)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static TimeZoneInfo ResolveIstTimeZone()
+    {
+        try { return TimeZoneInfo.FindSystemTimeZoneById("Asia/Kolkata"); }
+        catch
+        {
+            try { return TimeZoneInfo.FindSystemTimeZoneById("India Standard Time"); }
+            catch
+            {
+                return TimeZoneInfo.CreateCustomTimeZone("IST", TimeSpan.FromHours(5.5), "India Standard Time", "IST");
+            }
+        }
     }
 
 }

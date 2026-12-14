@@ -6,6 +6,7 @@ using PMS.API.Infrastructure.Storage;
 
 using PMS.API.Modules.ActionCentre.Models;
 using PMS.API.Modules.ActionCentre.Services;
+using PMS.API.Modules.Audit.Services;
 
 using PMS.API.Modules.Customers.Models;
 
@@ -30,7 +31,8 @@ public sealed partial class ProjectAppService(
     PMS.API.Modules.ActionCentre.Services.IActionNotificationService notificationService,
     PMS.API.Infrastructure.Authorization.ICurrentUserService currentUser,
     PMS.API.Infrastructure.Authorization.IPortfolioAccessService portfolio,
-    PMS.API.Modules.Sla.Services.ISlaTrackingService? slaTrackingService = null) : IProjectAppService
+    PMS.API.Modules.Sla.Services.ISlaTrackingService? slaTrackingService = null,
+    IModuleActivityLogService? activityLogs = null) : IProjectAppService
 
 {
 
@@ -491,7 +493,7 @@ public sealed partial class ProjectAppService(
         await notificationService.StartProjectAllocationReminderWorkflowAsync(project.Id, ct);
         await notificationService.StartProjectServicePrerequisiteReminderWorkflowAsync(project.Id, ct);
 
-
+        await LogProjectActivityAsync("Project", project.Id, project.Name, AuditActionNames.Created, $"Created project '{project.Name}' ({project.ProjectCode}).", ct);
 
         return (await GetProjectByIdAsync(project.Id, ct))!;
 
@@ -610,6 +612,8 @@ public sealed partial class ProjectAppService(
             }
         }
 
+        await LogProjectActivityAsync("Project", project.Id, project.Name, AuditActionNames.Updated, $"Updated project '{project.Name}'.", ct);
+
         return (await GetProjectByIdAsync(id, ct))!;
 
     }
@@ -630,6 +634,8 @@ public sealed partial class ProjectAppService(
 
         await db.SaveChangesAsync(ct);
 
+        await LogProjectActivityAsync("Project", project.Id, project.Name, AuditActionNames.Deleted, $"Deleted project '{project.Name}' ({project.ProjectCode}).", ct);
+
         return true;
 
     }
@@ -649,6 +655,8 @@ public sealed partial class ProjectAppService(
         project.Status = status;
 
         await db.SaveChangesAsync(ct);
+
+        await LogProjectActivityAsync("Project", project.Id, project.Name, AuditActionNames.Updated, $"Updated project status to '{status}'.", ct);
 
         return (await GetProjectByIdAsync(id, ct))!;
 
@@ -671,6 +679,8 @@ public sealed partial class ProjectAppService(
         if (wbsSubStatus != null) project.WbsSubStatus = wbsSubStatus;
 
         await db.SaveChangesAsync(ct);
+
+        await LogProjectActivityAsync("WBS", project.Id, project.Name, AuditActionNames.Updated, $"Updated WBS status to '{wbsStatus}'.", ct);
 
         return (await GetProjectByIdAsync(id, ct))!;
 
@@ -1199,6 +1209,8 @@ public sealed partial class ProjectAppService(
             currentUser.Name,
             ct);
 
+        await LogProjectActivityAsync("Project Service", projectId, project.Name, AuditActionNames.Created, $"Added service '{service.ServiceName}' (Qty: {service.Qty}).", ct);
+
         return (await GetProjectServiceByIdAsync(projectId, service.Id, ct))!;
 
     }
@@ -1410,6 +1422,8 @@ public sealed partial class ProjectAppService(
             currentUser.Name,
             ct);
 
+        await LogProjectActivityAsync("Project Service", projectId, null, AuditActionNames.Updated, modDetails, ct);
+
         return (await GetProjectServiceByIdAsync(projectId, serviceId, ct))!;
 
     }
@@ -1434,12 +1448,32 @@ public sealed partial class ProjectAppService(
     {
 
         var service = await db.ProjectServices
-
             .FirstOrDefaultAsync(s => s.ProjectId == projectId && s.Id == serviceId, ct)
-
             ?? throw new NotFoundException($"Project Service with ID '{serviceId}' was not found.");
 
+        var actorRole = currentUser.Role?.Trim();
+        var isAccountsRole = !string.IsNullOrEmpty(actorRole)
+            && actorRole.Contains("Account", StringComparison.OrdinalIgnoreCase);
+        var isAdminRole = !string.IsNullOrEmpty(actorRole)
+            && (actorRole.Equals("Admin", StringComparison.OrdinalIgnoreCase)
+                || actorRole.Equals("SuperAdmin", StringComparison.OrdinalIgnoreCase)
+                || actorRole.Equals("Dhanshree", StringComparison.OrdinalIgnoreCase));
 
+        if (!string.IsNullOrEmpty(actorRole))
+        {
+            var touchesBilling = request.BillingStatus != null || request.ModBillingStatus != null;
+            if (touchesBilling && !isAccountsRole && !isAdminRole)
+                throw new ForbiddenException("Only the Accounts team can update Billing Status.");
+
+            var touchesNonBilling = request.CollectionStatus != null
+                || request.ValidationStatus != null
+                || request.IsReady.HasValue
+                || request.ModCollectionStatus != null
+                || request.ModValidationStatus != null
+                || request.ModIsReady.HasValue;
+            if (touchesNonBilling && isAccountsRole)
+                throw new ForbiddenException("Accounts team can only update Billing Status.");
+        }
 
         if (request.CollectionStatus != null) service.CollectionStatus = request.CollectionStatus;
 
@@ -1548,7 +1582,7 @@ public sealed partial class ProjectAppService(
 
         }
 
-
+        await LogProjectActivityAsync("Service Prerequisite", projectId, null, AuditActionNames.Updated, $"Updated prerequisite status for service '{service.ServiceName}'.", ct);
 
         return MapToServiceDto(service);
 
@@ -1729,6 +1763,8 @@ public sealed partial class ProjectAppService(
             currentUser.Name,
             ct);
 
+        await LogProjectActivityAsync("Project Service", projectId, null, AuditActionNames.Updated, $"Applied modification for service '{service.ServiceName}' (Qty: {service.Qty}).", ct);
+
         return (await GetProjectServiceByIdAsync(projectId, serviceId, ct))!;
 
     }
@@ -1809,6 +1845,8 @@ public sealed partial class ProjectAppService(
             serviceName,
             currentUser.Name,
             ct);
+
+        await LogProjectActivityAsync("Project Service", projectId, null, AuditActionNames.Deleted, $"Deleted service '{serviceName}'.", ct);
 
 
 
@@ -2544,7 +2582,7 @@ public sealed partial class ProjectAppService(
 
         await RecalculateProjectProgressAsync(projectId, ct);
 
-
+        await LogProjectActivityAsync("Project Task", projectId, project.Name, AuditActionNames.Created, $"Created task '{task.Title}'.", ct);
 
         return (await GetProjectTaskByIdAsync(projectId, task.Id, ct))!;
 
@@ -2658,6 +2696,8 @@ public sealed partial class ProjectAppService(
             catch { }
         }
 
+        await LogProjectActivityAsync("Project Task", projectId, null, AuditActionNames.Updated, $"Updated task '{task.Title}'.", ct);
+
         return (await GetProjectTaskByIdAsync(projectId, taskId, ct))!;
 
     }
@@ -2679,6 +2719,8 @@ public sealed partial class ProjectAppService(
         await db.SaveChangesAsync(ct);
 
         await RecalculateProjectProgressAsync(projectId, ct);
+
+        await LogProjectActivityAsync("Project Task", projectId, null, AuditActionNames.Deleted, $"Deleted task '{task.Title}'.", ct);
 
         return true;
 
@@ -4794,6 +4836,8 @@ public sealed partial class ProjectAppService(
 
         await notificationService.StartProjectAllocationReminderWorkflowAsync(renewedProject.Id, ct);
 
+        await LogProjectActivityAsync("Project", renewedProject.Id, renewedProject.Name, AuditActionNames.Created, $"Renewed project '{renewedProject.Name}' from '{orig.Name}'.", ct);
+
         return (await GetProjectByIdAsync(renewedProject.Id, ct))!;
 
     }
@@ -4872,7 +4916,7 @@ public sealed partial class ProjectAppService(
 
         await RecalculateProjectRollupsAsync(id, ct);
 
-
+        await LogProjectActivityAsync("WBS", project.Id, project.Name, AuditActionNames.Updated, $"Saved WBS draft for '{project.Name}'.", ct);
 
         return (await GetProjectByIdAsync(id, ct))!;
 
@@ -4928,7 +4972,7 @@ public sealed partial class ProjectAppService(
 
         await db.SaveChangesAsync(ct);
 
-
+        await LogProjectActivityAsync("WBS", project.Id, project.Name, AuditActionNames.Updated, $"Published WBS for '{project.Name}' with {services.Count} service(s) and {tasks.Count} task(s).", ct);
 
         return new WbsPublishResultDto(
 
@@ -4950,6 +4994,21 @@ public sealed partial class ProjectAppService(
 
             DateTime.UtcNow);
 
+    }
+
+    private async Task LogProjectActivityAsync(
+        string entityType,
+        Guid projectId,
+        string? projectName,
+        string action,
+        string details,
+        CancellationToken ct)
+    {
+        if (activityLogs is null) return;
+        var resolvedName = !string.IsNullOrWhiteSpace(projectName)
+            ? projectName
+            : (await db.Projects.AsNoTracking().Where(p => p.Id == projectId).Select(p => p.Name).FirstOrDefaultAsync(ct)) ?? "Project";
+        await activityLogs.LogAsync(AuditModuleNames.Projects, entityType, projectId.ToString(), resolvedName, action, details, ct);
     }
 
 

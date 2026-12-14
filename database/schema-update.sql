@@ -96,6 +96,32 @@ CREATE UNIQUE INDEX IF NOT EXISTS "IX_mst_screen_options_Category_Name_Parent"
     ON master.mst_screen_options ("Category", "Name", "ParentName")
     WHERE "DeletedAtUtc" IS NULL;
 
+CREATE TABLE IF NOT EXISTS master.mst_reporting_hierarchy (
+    "Id" uuid NOT NULL,
+    "RoleKey" character varying(80) NOT NULL,
+    "MatchType" character varying(30) NOT NULL DEFAULT 'Role',
+    "DisplayName" character varying(120) NOT NULL,
+    "TierRank" integer NOT NULL,
+    "AllowedManagerRoles" character varying(500) NOT NULL DEFAULT '',
+    "Scope" character varying(60) NOT NULL DEFAULT 'DepartmentAndSubDepartment',
+    "RequiresReportingManager" boolean NOT NULL DEFAULT true,
+    "SortOrder" integer NOT NULL DEFAULT 0,
+    "IsActive" boolean NOT NULL DEFAULT true,
+    "CreatedAtUtc" timestamp with time zone NOT NULL DEFAULT now(),
+    "UpdatedAtUtc" timestamp with time zone,
+    "CreatedBy" uuid,
+    "UpdatedBy" uuid,
+    "DeletedAtUtc" timestamp with time zone,
+    CONSTRAINT "PK_mst_reporting_hierarchy" PRIMARY KEY ("Id")
+);
+
+ALTER TABLE master.mst_reporting_hierarchy
+    ADD COLUMN IF NOT EXISTS "MatchType" character varying(30) NOT NULL DEFAULT 'Role';
+
+CREATE UNIQUE INDEX IF NOT EXISTS "IX_mst_reporting_hierarchy_RoleKey"
+    ON master.mst_reporting_hierarchy ("RoleKey")
+    WHERE "DeletedAtUtc" IS NULL;
+
 INSERT INTO public."__EFMigrationsHistory" ("MigrationId", "ProductVersion")
 SELECT '20261123140000_AddAllocationWorkingAndPmoRoute', '10.0.4'
 WHERE NOT EXISTS (
@@ -141,5 +167,53 @@ WHERE r."Name" IN ('Sales Manager', 'Sales team member')
       SELECT 1 FROM auth.tbl_role_permissions rp
       WHERE rp."RoleId" = r."Id" AND rp."ItemId" = v."ItemId"
   );
+
+-- Customer Engagement Manager / Sales Manager HOD approval requests
+CREATE TABLE IF NOT EXISTS customer.tbl_manager_change_requests (
+    "Id" uuid NOT NULL PRIMARY KEY,
+    "ClientId" uuid NOT NULL REFERENCES customer.tbl_clients ("Id") ON DELETE CASCADE,
+    "ClientName" character varying(255) NOT NULL,
+    "ClientCode" character varying(20),
+    "ManagerRole" character varying(50) NOT NULL,
+    "OldManagerEmployeeId" uuid,
+    "OldManagerName" character varying(150),
+    "NewManagerEmployeeId" uuid NOT NULL,
+    "NewManagerName" character varying(150) NOT NULL,
+    "RequesterEmployeeId" uuid,
+    "RequesterName" character varying(150) NOT NULL,
+    "ReportingManagerId" uuid,
+    "ReportingManagerName" character varying(150),
+    "ActionedByEmployeeId" uuid,
+    "ActionedByName" character varying(150),
+    "ActionedAtUtc" timestamp with time zone,
+    "Status" character varying(30) NOT NULL DEFAULT 'Pending',
+    "RequestComment" character varying(1000),
+    "ActionComment" character varying(1000),
+    "LastEodReminderSentAtUtc" timestamp with time zone,
+    "HistoryJson" text NOT NULL DEFAULT '[]',
+    "CommentsJson" text NOT NULL DEFAULT '[]',
+    "CreatedAtUtc" timestamp with time zone NOT NULL DEFAULT now(),
+    "UpdatedAtUtc" timestamp with time zone,
+    "CreatedBy" uuid,
+    "UpdatedBy" uuid,
+    "DeletedAtUtc" timestamp with time zone
+);
+
+ALTER TABLE customer.tbl_manager_change_requests
+    ADD COLUMN IF NOT EXISTS "LastEodReminderSentAtUtc" timestamp with time zone;
+
+CREATE INDEX IF NOT EXISTS "IX_tbl_manager_change_requests_ClientId"
+    ON customer.tbl_manager_change_requests ("ClientId");
+
+CREATE INDEX IF NOT EXISTS "IX_tbl_manager_change_requests_Status_CreatedAtUtc"
+    ON customer.tbl_manager_change_requests ("Status", "CreatedAtUtc");
+
+-- Resource Allocation Reporting Manager EOD reminder tracking
+ALTER TABLE project.tbl_resource_allocation_requests
+    ADD COLUMN IF NOT EXISTS "LastEodReminderSentAtUtc" timestamp with time zone;
+
+-- Team Dashboard tab naming convention updates (preserve codes and permissions)
+UPDATE master.mst_tabs SET "Name" = 'My Peers' WHERE "Code" = 'my-team' AND "Name" = 'My Team';
+UPDATE master.mst_tabs SET "Name" = 'Direct Reportees' WHERE "Code" = 'my-reportees' AND "Name" = 'My Reportees';
 
 COMMIT;

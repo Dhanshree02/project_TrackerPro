@@ -3,13 +3,16 @@ using ClosedXML.Excel;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using PMS.API.Infrastructure.Persistence;
+using PMS.API.Modules.Audit.Services;
 using PMS.API.Modules.Catalogs.DTOs;
 using PMS.API.Modules.Catalogs.Models;
 using PMS.API.Shared.Exceptions;
 
 namespace PMS.API.Modules.Catalogs.Services;
 
-public sealed class LeaveCalendarService(AppDbContext db) : ILeaveCalendarService
+public sealed class LeaveCalendarService(
+    AppDbContext db,
+    IModuleActivityLogService? activityLogs = null) : ILeaveCalendarService
 {
     public async Task<IReadOnlyList<LeaveCalendarHolidayDto>> GetHolidaysAsync(int? year, CancellationToken ct = default)
     {
@@ -59,6 +62,7 @@ public sealed class LeaveCalendarService(AppDbContext db) : ILeaveCalendarServic
             existing.DeletedAtUtc = null;
             existing.UpdatedAtUtc = DateTime.UtcNow;
             await db.SaveChangesAsync(ct);
+            await LogSettingsAsync(existing.Id, $"{existing.Name} ({existing.HolidayDate:yyyy-MM-dd})", AuditActionNames.Created, $"Created holiday '{existing.Name}' on {existing.HolidayDate:yyyy-MM-dd}.", ct);
             return MapDto(existing);
         }
 
@@ -73,6 +77,7 @@ public sealed class LeaveCalendarService(AppDbContext db) : ILeaveCalendarServic
 
         db.LeaveCalendarHolidays.Add(holiday);
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync(holiday.Id, $"{holiday.Name} ({holiday.HolidayDate:yyyy-MM-dd})", AuditActionNames.Created, $"Created holiday '{holiday.Name}' on {holiday.HolidayDate:yyyy-MM-dd}.", ct);
 
         return MapDto(holiday);
     }
@@ -109,6 +114,7 @@ public sealed class LeaveCalendarService(AppDbContext db) : ILeaveCalendarServic
         holiday.UpdatedAtUtc = DateTime.UtcNow;
 
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync(holiday.Id, $"{holiday.Name} ({holiday.HolidayDate:yyyy-MM-dd})", AuditActionNames.Updated, $"Updated holiday '{holiday.Name}' ({holiday.HolidayDate:yyyy-MM-dd}).", ct);
 
         return MapDto(holiday);
     }
@@ -125,6 +131,7 @@ public sealed class LeaveCalendarService(AppDbContext db) : ILeaveCalendarServic
 
         holiday.DeletedAtUtc = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync(holiday.Id, $"{holiday.Name} ({holiday.HolidayDate:yyyy-MM-dd})", AuditActionNames.Deleted, $"Deleted holiday '{holiday.Name}' ({holiday.HolidayDate:yyyy-MM-dd}).", ct);
     }
 
     public async Task ClearYearHolidaysAsync(int year, CancellationToken ct = default)
@@ -140,6 +147,10 @@ public sealed class LeaveCalendarService(AppDbContext db) : ILeaveCalendarServic
         }
 
         await db.SaveChangesAsync(ct);
+        if (holidays.Count > 0)
+        {
+            await LogSettingsAsync(Guid.Empty, $"Holidays {year}", AuditActionNames.Deleted, $"Cleared {holidays.Count} holiday(s) for year {year}.", ct);
+        }
     }
 
     public async Task<IReadOnlyList<LeaveCalendarHolidayDto>> BulkCreateHolidaysAsync(
@@ -179,8 +190,17 @@ public sealed class LeaveCalendarService(AppDbContext db) : ILeaveCalendarServic
         }
 
         await db.SaveChangesAsync(ct);
+        if (created.Count > 0)
+        {
+            await LogSettingsAsync(Guid.Empty, "Leave Calendar Bulk Upload", AuditActionNames.Created, $"Imported/updated {created.Count} holiday(s) via bulk upload.", ct);
+        }
         return created.OrderBy(h => h.HolidayDate).Select(MapDto).ToList();
     }
+
+    private Task LogSettingsAsync(Guid entityId, string entityName, string action, string details, CancellationToken ct) =>
+        activityLogs is null
+            ? Task.CompletedTask
+            : activityLogs.LogAsync(AuditModuleNames.Settings, "Leave Calendar Holiday", entityId == Guid.Empty ? null : entityId.ToString(), entityName, action, details, ct);
 
     public Task<byte[]> GetBulkSampleExcelAsync(int? year, CancellationToken ct = default)
     {

@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using PMS.API.Modules.Audit.Services;
 using PMS.API.Modules.Catalogs.DTOs;
 using PMS.API.Modules.Catalogs.Models;
 using PMS.API.Modules.Resources.Models;
@@ -19,6 +20,7 @@ public sealed partial class CatalogService
     {
         var row = await db.Industries.FirstOrDefaultAsync(item => item.Id == id, ct)
             ?? throw new NotFoundException("Industry was not found.");
+        var originalName = row.Name;
         Park(row.Id, row.Name, row.Code, 150, 80, (name, code) =>
         {
             row.Name = name;
@@ -27,6 +29,7 @@ public sealed partial class CatalogService
         row.IsActive = false;
         db.Industries.Remove(row);
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync("Industry", row.Id, originalName, AuditActionNames.Deleted, $"Deleted industry '{originalName}'.", ct);
     }
 
     public Task<CatalogOptionDto> CreateCountryAsync(UpsertCatalogItemRequest request, CancellationToken ct = default) =>
@@ -42,6 +45,7 @@ public sealed partial class CatalogService
 
         var row = await db.Countries.FirstOrDefaultAsync(item => item.Id == id, ct)
             ?? throw new NotFoundException("Country was not found.");
+        var originalName = row.Name;
         Park(row.Id, row.Name, row.Code, 120, 8, (name, code) =>
         {
             row.Name = name;
@@ -50,6 +54,7 @@ public sealed partial class CatalogService
         row.IsActive = false;
         db.Countries.Remove(row);
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync("Country", row.Id, originalName, AuditActionNames.Deleted, $"Deleted country '{originalName}'.", ct);
     }
 
     public Task<CityCatalogOptionDto> CreateCityAsync(UpsertCityRequest request, CancellationToken ct = default) =>
@@ -62,6 +67,7 @@ public sealed partial class CatalogService
     {
         var row = await db.Cities.FirstOrDefaultAsync(item => item.Id == id, ct)
             ?? throw new NotFoundException("City was not found.");
+        var originalName = row.Name;
         Park(row.Id, row.Name, row.Code, 120, 80, (name, code) =>
         {
             row.Name = name;
@@ -70,6 +76,7 @@ public sealed partial class CatalogService
         row.IsActive = false;
         db.Cities.Remove(row);
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync("City", row.Id, originalName, AuditActionNames.Deleted, $"Deleted city '{originalName}'.", ct);
     }
 
     public Task<CatalogOptionDto> CreateContactDesignationAsync(UpsertCatalogItemRequest request, CancellationToken ct = default) =>
@@ -82,6 +89,7 @@ public sealed partial class CatalogService
     {
         var row = await db.ContactDesignations.FirstOrDefaultAsync(item => item.Id == id, ct)
             ?? throw new NotFoundException("Contact designation was not found.");
+        var originalName = row.Name;
         Park(row.Id, row.Name, row.Code, 150, 80, (name, code) =>
         {
             row.Name = name;
@@ -90,6 +98,7 @@ public sealed partial class CatalogService
         row.IsActive = false;
         db.ContactDesignations.Remove(row);
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync("Contact Designation", row.Id, originalName, AuditActionNames.Deleted, $"Deleted contact designation '{originalName}'.", ct);
     }
 
     public Task<CatalogOptionDto> CreateContactTypeAsync(UpsertCatalogItemRequest request, CancellationToken ct = default) =>
@@ -102,6 +111,7 @@ public sealed partial class CatalogService
     {
         var row = await db.ContactTypes.FirstOrDefaultAsync(item => item.Id == id, ct)
             ?? throw new NotFoundException("Contact type was not found.");
+        var originalName = row.Name;
         Park(row.Id, row.Name, row.Code, 150, 80, (name, code) =>
         {
             row.Name = name;
@@ -110,6 +120,7 @@ public sealed partial class CatalogService
         row.IsActive = false;
         db.ContactTypes.Remove(row);
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync("Contact Type", row.Id, originalName, AuditActionNames.Deleted, $"Deleted contact type '{originalName}'.", ct);
     }
 
     public async Task<IReadOnlyList<ScreenOptionDto>> GetScreenOptionsAsync(string? category, CancellationToken ct = default)
@@ -145,6 +156,7 @@ public sealed partial class CatalogService
         };
         db.ScreenOptions.Add(created);
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync("Screen Option", created.Id, $"{category}: {name}", AuditActionNames.Created, $"Created screen option '{name}' in '{category}'.", ct);
         return MapScreen(created);
     }
 
@@ -158,6 +170,7 @@ public sealed partial class CatalogService
         row.ParentName = parent;
         row.IsActive = true;
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync("Screen Option", row.Id, $"{category}: {name}", AuditActionNames.Updated, $"Updated screen option '{name}' in '{category}'.", ct);
         return MapScreen(row);
     }
 
@@ -165,9 +178,11 @@ public sealed partial class CatalogService
     {
         var row = await db.ScreenOptions.FirstOrDefaultAsync(item => item.Id == id, ct)
             ?? throw new NotFoundException("Choice was not found.");
+        var originalName = $"{row.Category}: {row.Name}";
         row.IsActive = false;
         db.ScreenOptions.Remove(row);
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync("Screen Option", row.Id, originalName, AuditActionNames.Deleted, $"Deleted screen option '{row.Name}' from '{row.Category}'.", ct);
     }
 
     private async Task<CatalogOptionDto> SaveIndustryAsync(Guid? id, UpsertCatalogItemRequest request, CancellationToken ct)
@@ -195,6 +210,7 @@ public sealed partial class CatalogService
         }
 
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync("Industry", row.Id, row.Name, id is null ? AuditActionNames.Created : AuditActionNames.Updated, $"{(id is null ? "Created" : "Updated")} industry '{row.Name}'.", ct);
         return new CatalogOptionDto(row.Id, row.Code, row.Name, null, null);
     }
 
@@ -225,6 +241,7 @@ public sealed partial class CatalogService
         }
 
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync("Country", row.Id, row.Name, id is null ? AuditActionNames.Created : AuditActionNames.Updated, $"{(id is null ? "Created" : "Updated")} country '{row.Name}'.", ct);
         return new CatalogOptionDto(row.Id, row.Code, row.Name, row.PhoneCode, row.PhoneDigits);
     }
 
@@ -261,6 +278,7 @@ public sealed partial class CatalogService
         }
 
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync("City", row.Id, row.Name, id is null ? AuditActionNames.Created : AuditActionNames.Updated, $"{(id is null ? "Created" : "Updated")} city '{row.Name}'.", ct);
         return new CityCatalogOptionDto(row.Id, row.Code, row.Name, row.CountryId);
     }
 
@@ -295,6 +313,7 @@ public sealed partial class CatalogService
         }
 
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync("Contact Designation", row.Id, row.Name, id is null ? AuditActionNames.Created : AuditActionNames.Updated, $"{(id is null ? "Created" : "Updated")} contact designation '{row.Name}'.", ct);
         return new CatalogOptionDto(row.Id, row.Code, row.Name, null, null);
     }
 
@@ -334,8 +353,14 @@ public sealed partial class CatalogService
         }
 
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync("Contact Type", row.Id, row.Name, id is null ? AuditActionNames.Created : AuditActionNames.Updated, $"{(id is null ? "Created" : "Updated")} contact type '{row.Name}'.", ct);
         return new CatalogOptionDto(row.Id, row.Code, row.Name, null, null, row.Description);
     }
+
+    private Task LogSettingsAsync(string entityType, Guid entityId, string entityName, string action, string details, CancellationToken ct) =>
+        activityLogs is null
+            ? Task.CompletedTask
+            : activityLogs.LogAsync(AuditModuleNames.Settings, entityType, entityId.ToString(), entityName, action, details, ct);
 
     private async Task<(string Category, string Name, string Parent)> NormalizeScreenOptionAsync(
         Guid? id,

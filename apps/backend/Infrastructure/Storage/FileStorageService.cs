@@ -1,4 +1,5 @@
-using System.Text.RegularExpressions;
+using System.Text.RegularExpressions;
+using PMS.API.Shared.Exceptions;
 
 namespace PMS.API.Infrastructure.Storage;
 
@@ -291,6 +292,17 @@ public sealed partial class FileStorageService : IFileStorageService
         var rawOriginalName = Path.GetFileName(file.FileName);
         var ext = Path.GetExtension(rawOriginalName).ToLowerInvariant();
 
+        if (file.Length > MaxKycFileSizeBytes)
+        {
+            throw new BadRequestException("KYC document size cannot exceed 20 MB.");
+        }
+
+        if (IsBlockedExcelKycFile(ext, file.ContentType))
+        {
+            throw new BadRequestException(
+                "Excel files (.xls, .xlsx, .xlsm, .xlsb, etc.) are not allowed for KYC documents. Please upload a PDF, image, or Word document.");
+        }
+
         var targetDir = Path.Combine(_documentsRoot, KycFolder);
         Directory.CreateDirectory(targetDir);
 
@@ -800,6 +812,35 @@ public sealed partial class FileStorageService : IFileStorageService
         return match.Success ? savedName[match.Length..] : savedName;
     }
 
+    private const long MaxKycFileSizeBytes = 20L * 1024 * 1024;
+
+    private static readonly HashSet<string> BlockedExcelKycExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".xls", ".xlsx", ".xlsm", ".xlsb", ".xlt", ".xltx", ".xltm", ".xlam", ".xla"
+    };
+
+    private static bool IsBlockedExcelKycFile(string? ext, string? contentType)
+    {
+        if (!string.IsNullOrWhiteSpace(ext))
+        {
+            var normalized = ext.StartsWith('.') ? ext : $".{ext}";
+            if (BlockedExcelKycExtensions.Contains(normalized))
+                return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(contentType))
+        {
+            var mime = contentType.Trim().ToLowerInvariant();
+            if (mime.StartsWith("application/vnd.ms-excel", StringComparison.Ordinal) ||
+                mime.StartsWith("application/vnd.openxmlformats-officedocument.spreadsheetml", StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static readonly HashSet<string> AllowedRepositoryExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".pdf",

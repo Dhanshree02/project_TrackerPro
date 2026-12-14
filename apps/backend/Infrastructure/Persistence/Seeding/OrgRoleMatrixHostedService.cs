@@ -28,6 +28,8 @@ public sealed class OrgRoleMatrixHostedService(
 
                 await ScreenOptionSeed.EnsureSchemaAsync(db, cancellationToken);
                 await ScreenOptionSeed.EnsureAsync(db, cancellationToken);
+                await ReportingHierarchySeed.EnsureSchemaAsync(db, cancellationToken);
+                await ReportingHierarchySeed.EnsureAsync(db, cancellationToken);
 
                 await db.Database.ExecuteSqlRawAsync(
                     """

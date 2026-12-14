@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
+using PMS.API.Modules.Audit.Models;
 using PMS.API.Modules.Users.Models;
 
 namespace PMS.API.Infrastructure.Persistence.Configurations;
@@ -107,6 +108,26 @@ public sealed class RolePermissionConfiguration : IEntityTypeConfiguration<RoleP
             .WithMany()
             .HasForeignKey(p => p.RoleId)
             .OnDelete(DeleteBehavior.Cascade);
+    }
+}
+
+public sealed class ModuleActivityLogConfiguration : IEntityTypeConfiguration<ModuleActivityLog>
+{
+    public void Configure(EntityTypeBuilder<ModuleActivityLog> builder)
+    {
+        builder.ToTable("log_module_activity", DbSchemas.Auth);
+
+        builder.HasKey(a => a.Id);
+        builder.HasIndex(a => new { a.Module, a.CreatedAtUtc });
+        builder.HasIndex(a => new { a.Module, a.EntityId, a.CreatedAtUtc });
+
+        builder.Property(a => a.Module).HasMaxLength(50).IsRequired();
+        builder.Property(a => a.EntityType).HasMaxLength(80).IsRequired();
+        builder.Property(a => a.EntityId).HasMaxLength(120);
+        builder.Property(a => a.EntityName).HasMaxLength(255);
+        builder.Property(a => a.Action).HasMaxLength(50).IsRequired();
+        builder.Property(a => a.PerformedByName).HasMaxLength(255).IsRequired();
+        builder.Property(a => a.PerformedByEmail).HasMaxLength(255).IsRequired();
     }
 }
 

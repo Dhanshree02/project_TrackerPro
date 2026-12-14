@@ -10,12 +10,14 @@ import {
   fetchContactDesignations,
   type CatalogOption,
 } from "@/lib/api/catalogs";
-import { countryPhoneError, emailError } from "@/lib/form-validation";
+import { countryPhoneError, emailError, FIELD_MAX } from "@/lib/form-validation";
 import {
   updateClient,
   uploadSubVentureKyc,
   getSubVentureKycUrl,
   formatCustomerId,
+  KYC_FILE_ACCEPT,
+  validateKycDocumentFile,
 } from "@/modules/customers/api/clients";
 import type { Client, ClientSubVenture } from "@/lib/domain-models";
 import { cn } from "@/lib/utils";
@@ -91,6 +93,7 @@ export function EditSubVentureModal({
   );
 
   // Form state for currently active subventure
+  const [svName, setSvName] = useState("");
   const [contacts, setContacts] = useState<ContactItem[]>([]);
   const [notes, setNotes] = useState("");
   const [newKycFile, setNewKycFile] = useState<File | null>(null);
@@ -150,6 +153,7 @@ export function EditSubVentureModal({
       });
     }
 
+    setSvName(activeSv.name || "");
     setContacts(svContacts);
     setNotes(activeSv.notes || "");
     setNewKycFile(null);
@@ -201,6 +205,15 @@ export function EditSubVentureModal({
   };
 
   // Validation
+  const duplicateSvName = Boolean(
+    activeSv &&
+      svName.trim() &&
+      subVentures.some(
+        (sv) =>
+          sv.id !== activeSv.id &&
+          sv.name.trim().toLowerCase() === svName.trim().toLowerCase(),
+      ),
+  );
   const hasKycDoc = Boolean(newKycFile || existingKycName || activeSv?.kycDocumentPath);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -209,6 +222,16 @@ export function EditSubVentureModal({
 
     if (!activeSv) {
       toast.error("Please select a sub-venture.");
+      return;
+    }
+
+    const trimmedSvName = svName.trim();
+    if (!trimmedSvName) {
+      toast.error("Sub-venture Name is required.");
+      return;
+    }
+    if (duplicateSvName) {
+      toast.error("Another sub-venture already uses this name.");
       return;
     }
 
@@ -259,6 +282,13 @@ export function EditSubVentureModal({
       toast.error("KYC Document is required for this sub-venture.");
       return;
     }
+    if (newKycFile) {
+      const kycErr = validateKycDocumentFile(newKycFile);
+      if (kycErr) {
+        toast.error(kycErr);
+        return;
+      }
+    }
 
     setSubmitting(true);
     try {
@@ -279,7 +309,7 @@ export function EditSubVentureModal({
         if (sv.id === activeSv.id) {
           return {
             id: sv.id,
-            name: sv.name,
+            name: trimmedSvName,
             subVentureCode: sv.subVentureCode,
             contacts: validContacts,
             notes: notes.trim() || undefined,
@@ -317,7 +347,7 @@ export function EditSubVentureModal({
       }
 
       toast.success("Sub-venture information updated successfully");
-      onSaved(activeSv.name);
+      onSaved(trimmedSvName);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to update sub-venture information");
     } finally {
@@ -377,6 +407,32 @@ export function EditSubVentureModal({
             </div>
           ) : (
             <div className="space-y-5">
+              {/* ── 0. Sub-venture Name Section ── */}
+              <div className="rounded-xl border border-border bg-card/60 p-3.5">
+                <Field
+                  label="Sub-venture Name"
+                  required
+                  error={
+                    submitted && !svName.trim()
+                      ? "Sub-venture Name is required"
+                      : duplicateSvName
+                        ? "Another sub-venture already uses this name"
+                        : undefined
+                  }
+                >
+                  <input
+                    className={fieldInputCls(
+                      inputCls,
+                      (submitted && !svName.trim()) || duplicateSvName,
+                    )}
+                    value={svName}
+                    maxLength={FIELD_MAX.subVentureName}
+                    placeholder="Enter sub-venture name"
+                    onChange={(e) => setSvName(e.target.value.slice(0, FIELD_MAX.subVentureName))}
+                  />
+                </Field>
+              </div>
+
               {/* ── 1. Contact Persons Section ── */}
               <div className="space-y-3">
                 <div className="flex items-center justify-between border-b border-border pb-2">
@@ -385,7 +441,7 @@ export function EditSubVentureModal({
                       Contact Persons ({contacts.length})
                     </h4>
                     <p className="text-[11px] text-muted-foreground">
-                      Authorized representatives for {activeSv.name}
+                      Authorized representatives for {svName.trim() || activeSv.name}
                     </p>
                   </div>
                   <button
@@ -589,9 +645,20 @@ export function EditSubVentureModal({
                           Replace
                           <input
                             type="file"
-                            accept="*/*"
+                            accept={KYC_FILE_ACCEPT}
                             className="absolute inset-0 cursor-pointer opacity-0"
-                            onChange={(e) => setNewKycFile(e.target.files?.[0] ?? null)}
+                            onChange={(e) => {
+                              const picked = e.target.files?.[0] ?? null;
+                              if (picked) {
+                                const err = validateKycDocumentFile(picked);
+                                if (err) {
+                                  toast.error(err);
+                                  e.target.value = "";
+                                  return;
+                                }
+                              }
+                              setNewKycFile(picked);
+                            }}
                           />
                         </label>
                         {newKycFile && (
@@ -610,21 +677,32 @@ export function EditSubVentureModal({
                       <label className="flex h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-input bg-card px-3 text-sm transition-colors hover:bg-accent/50">
                         <input
                           type="file"
-                          accept="*/*"
+                          accept={KYC_FILE_ACCEPT}
                           className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                          onChange={(e) => setNewKycFile(e.target.files?.[0] ?? null)}
+                          onChange={(e) => {
+                            const picked = e.target.files?.[0] ?? null;
+                            if (picked) {
+                              const err = validateKycDocumentFile(picked);
+                              if (err) {
+                                toast.error(err);
+                                e.target.value = "";
+                                return;
+                              }
+                            }
+                            setNewKycFile(picked);
+                          }}
                         />
                         <FileText className="h-4 w-4 text-muted-foreground" />
                         <span className="text-xs text-muted-foreground">
-                          Click to attach KYC document — any format accepted (PDF, Image, Word, etc.)
+                          Click to attach KYC document — PDF, image, Word, etc. (Max 20 MB, Excel not allowed)
                         </span>
                       </label>
                     )}
                   </div>
                   <p className="text-[11px] text-muted-foreground">
                     {existingKycName
-                      ? "Document is currently on file. Replace only if you want to upload a new document."
-                      : "Required · Sub-venture regulatory or registration document"}
+                      ? "Document is currently on file. Replace only if you want to upload a new document (Max 20 MB)."
+                      : "Required · Sub-venture regulatory or registration document (Max 20 MB, Excel not allowed)"}
                   </p>
                 </Field>
               </div>
@@ -638,7 +716,7 @@ export function EditSubVentureModal({
                     className={cn(inputCls, "h-auto py-2")}
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
-                    placeholder={`Onboarding or operational notes for ${activeSv.name}…`}
+                    placeholder={`Onboarding or operational notes for ${svName.trim() || activeSv.name}…`}
                   />
                   <p className="text-right text-[10px] tabular-nums text-muted-foreground">
                     {notes.length}/2000

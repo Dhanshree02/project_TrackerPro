@@ -370,14 +370,10 @@ public sealed class MyTeamService(
             return employee;
         }
 
-        var canManageReportees = !string.IsNullOrWhiteSpace(role) &&
-            (await rbacService.HasRoleAccessAsync(role, RbacCatalogCodes.MyReportees, RbacAccessType.Manage, ct) ||
-             await rbacService.HasRoleAccessAsync(role, RbacCatalogCodes.TeamDashboard, RbacAccessType.Manage, ct));
-
         var isDirectReport = await db.Employees.AnyAsync(
             e => e.DeletedAtUtc == null && e.Id == employee.Id && e.ReportingManagerId == caller.Id, ct);
 
-        if (canManageReportees && isDirectReport)
+        if (isDirectReport)
         {
             return employee;
         }
@@ -443,11 +439,10 @@ public sealed class MyTeamService(
         var isOnLeave = string.Equals(todayAttendance, "leave", StringComparison.OrdinalIgnoreCase)
             || string.Equals(employee.Status, "On Leave", StringComparison.OrdinalIgnoreCase);
 
-        var allocationStatus = isOnLeave
-            ? "On Leave"
-            : activeAlloc is not null
-                ? "Occupied"
-                : "Free";
+        var allocationStatus = PMS.API.Modules.Projects.Models.ProjectMemberRoles.ResolveAllocationStatus(
+            isOnLeave,
+            workingAllocations,
+            today);
 
         string? allocationType = null;
         if (activeAlloc is not null && !string.IsNullOrWhiteSpace(activeAlloc.ResourceType))
@@ -485,7 +480,8 @@ public sealed class MyTeamService(
             activeAlloc?.AllocationStartDate,
             activeAlloc?.AllocationEndDate,
             activeAlloc?.Project?.Name,
-            allocDtos);
+            allocDtos,
+            employee.ReportingManagerId);
     }
 
     private static TeamMemberScheduleDto MapSchedule(

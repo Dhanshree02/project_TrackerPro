@@ -7,6 +7,10 @@
     <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="PMS.UnitTests" />
+  </ItemGroup>
+
   <!-- The test projects live inside the project directory, so keep them out of the API compilation. -->
   <ItemGroup>
     <Compile Remove="tests/**" />

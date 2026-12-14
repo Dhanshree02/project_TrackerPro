@@ -26,6 +26,29 @@ public static partial class EmployeeCodeRules
         new([new FluentValidation.Results.ValidationFailure("employeeCode", FormatMessage)]);
 }
 
+public static class GraduationYearRules
+{
+    public const string PostGradMessage =
+        "Post graduation passing year must be greater than graduation passing year";
+
+    public static bool IsPostGradYearAfterGradYear(string? gradYear, string? postGradYear)
+    {
+        if (string.IsNullOrWhiteSpace(gradYear) || string.IsNullOrWhiteSpace(postGradYear))
+            return true;
+        var gTrim = gradYear.Trim();
+        var pgTrim = postGradYear.Trim();
+        if (gTrim.Equals("NA", StringComparison.OrdinalIgnoreCase)
+            || pgTrim.Equals("NA", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (!int.TryParse(gTrim, out var gYr) || !int.TryParse(pgTrim, out var pgYr))
+            return true;
+        return pgYr > gYr;
+    }
+
+    public static ValidationException PostGradException() =>
+        new([new FluentValidation.Results.ValidationFailure("postGradYear", PostGradMessage)]);
+}
+
 public sealed class CreateEmployeeRequestValidator : AbstractValidator<CreateEmployeeRequest>
 {
     public CreateEmployeeRequestValidator()
@@ -60,6 +83,10 @@ public sealed class CreateEmployeeRequestValidator : AbstractValidator<CreateEmp
         RuleFor(x => x.AltPhone)
             .MustBeValidIndianPhone()
             .When(x => !string.IsNullOrWhiteSpace(x.AltPhone));
+        RuleFor(x => x.EmergencyContact)
+            .Must((req, ec) => !PhoneRules.IsSame(req.Phone, ec))
+            .When(x => !string.IsNullOrWhiteSpace(x.Phone) && !string.IsNullOrWhiteSpace(x.EmergencyContact))
+            .WithMessage("Phone (Personal) and Emergency Contact Number should be different");
         RuleFor(x => x.EmergencyContactName)
             .MaximumLength(120)
             .Matches(@"^[A-Za-z]+(?:['\s\-][A-Za-z]+)*$")
@@ -82,6 +109,10 @@ public sealed class CreateEmployeeRequestValidator : AbstractValidator<CreateEmp
             .Matches(@"^\d{12}$")
             .When(x => !string.IsNullOrWhiteSpace(x.PfUan))
             .WithMessage("UAN must be a 12-digit number");
+        RuleFor(x => x.PostGradYear)
+            .Must((req, pgy) => GraduationYearRules.IsPostGradYearAfterGradYear(req.GradYear, pgy))
+            .When(x => !string.IsNullOrWhiteSpace(x.GradYear) && !string.IsNullOrWhiteSpace(x.PostGradYear))
+            .WithMessage(GraduationYearRules.PostGradMessage);
     }
 
     private static DateOnly TodayInIst()
@@ -139,6 +170,10 @@ public sealed class UpdateEmployeeRequestValidator : AbstractValidator<UpdateEmp
         RuleFor(x => x.AltPhone)
             .MustBeValidIndianPhone()
             .When(x => !string.IsNullOrWhiteSpace(x.AltPhone));
+        RuleFor(x => x.EmergencyContact)
+            .Must((req, ec) => !PhoneRules.IsSame(req.Phone, ec))
+            .When(x => !string.IsNullOrWhiteSpace(x.Phone) && !string.IsNullOrWhiteSpace(x.EmergencyContact))
+            .WithMessage("Phone (Personal) and Emergency Contact Number should be different");
         RuleFor(x => x.EmergencyContactName)
             .MaximumLength(120)
             .Matches(@"^[A-Za-z]+(?:['\s\-][A-Za-z]+)*$")
@@ -158,6 +193,10 @@ public sealed class UpdateEmployeeRequestValidator : AbstractValidator<UpdateEmp
             .Matches(@"^\d{12}$")
             .When(x => !string.IsNullOrWhiteSpace(x.PfUan))
             .WithMessage("UAN must be a 12-digit number");
+        RuleFor(x => x.PostGradYear)
+            .Must((req, pgy) => GraduationYearRules.IsPostGradYearAfterGradYear(req.GradYear, pgy))
+            .When(x => !string.IsNullOrWhiteSpace(x.GradYear) && !string.IsNullOrWhiteSpace(x.PostGradYear))
+            .WithMessage(GraduationYearRules.PostGradMessage);
     }
 }
 

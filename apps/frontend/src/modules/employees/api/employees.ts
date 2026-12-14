@@ -16,6 +16,7 @@ export interface ApiEmployeeListItem {
   workEmail: string;
   department?: string | null;
   designation?: string | null;
+  reportingManagerId?: string | null;
   reportingManagerName?: string | null;
   joiningDate?: string | null;
   workLocation?: string | null;
@@ -84,6 +85,7 @@ export interface ApiEmployeeDetail {
   department?: string | null;
   designation?: string | null;
   role?: string | null;
+  reportingManagerId?: string | null;
   reportingManagerId?: string | null;
   reportingManagerName?: string | null;
   businessUnit?: string | null;
@@ -269,12 +271,16 @@ export interface EmployeeBulkRowError {
   row: number;
   employeeCode?: string | null;
   message: string;
+  recordLabel?: string | null;
+  field?: string | null;
 }
 
 export interface EmployeeBulkUploadResult {
   created: number;
   failed: number;
   errors: EmployeeBulkRowError[];
+  errorReportBase64?: string | null;
+  errorReportFileName?: string | null;
 }
 
 export async function downloadEmployeeBulkSample(): Promise<void> {
@@ -388,6 +394,32 @@ export function employeesToReportingManagerOptions(
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true }));
 }
 
+export interface ReportingManagerEligibility {
+  requiresReportingManager: boolean;
+  targetRoleKey: string;
+  targetRoleDisplay: string;
+  allowedManagerRoles: string[];
+  managers: ApiMetaOption[];
+  emptyReason?: string | null;
+}
+
+export async function fetchReportingManagerEligibility(params: {
+  departmentId?: string;
+  designationId?: string;
+  subDepartment?: string;
+  excludeEmployeeCode?: string;
+}): Promise<ReportingManagerEligibility> {
+  const qs = new URLSearchParams();
+  if (params.departmentId) qs.set("departmentId", params.departmentId);
+  if (params.designationId) qs.set("designationId", params.designationId);
+  if (params.subDepartment) qs.set("subDepartment", params.subDepartment);
+  if (params.excludeEmployeeCode) qs.set("excludeEmployeeCode", params.excludeEmployeeCode);
+  const query = qs.toString();
+  return await apiFetch<ReportingManagerEligibility>(
+    `/api/v1/employees/meta/reporting-managers/eligibility${query ? `?${query}` : ""}`,
+  );
+}
+
 export async function fetchReportingManagerOptions(excludeEmployeeCode?: string): Promise<ApiMetaOption[]> {
   try {
     const fromMeta =
@@ -401,6 +433,25 @@ export async function fetchReportingManagerOptions(excludeEmployeeCode?: string)
   }
   const employees = await fetchAllEmployees();
   return employeesToReportingManagerOptions(employees, excludeEmployeeCode);
+}
+
+export async function fetchReportingManagerCatalog(): Promise<ApiMetaOption[]> {
+  return (await apiFetch<ApiMetaOption[]>("/api/v1/employees/meta/reporting-managers/catalog")) ?? [];
+}
+
+export function matchesReportingManagerFilter(
+  employeeReportingManagerId: string | undefined,
+  employeeReportingManagerName: string | undefined,
+  selectedManagerId: string,
+  catalog: ApiMetaOption[],
+): boolean {
+  if (!selectedManagerId) return true;
+  if (employeeReportingManagerId) {
+    return employeeReportingManagerId.toLowerCase() === selectedManagerId.toLowerCase();
+  }
+  const match = catalog.find((m) => m.id.toLowerCase() === selectedManagerId.toLowerCase());
+  if (!match) return false;
+  return (employeeReportingManagerName ?? "").trim().toLowerCase() === match.name.trim().toLowerCase();
 }
 
 export async function fetchBusinessUnitOptions(): Promise<ApiMetaOption[]> {
@@ -524,6 +575,7 @@ export function toUiEmployeeFromList(item: ApiEmployeeListItem): Employee {
     jobRoleId: item.jobRoleId ?? "",
     jobRoleName: item.jobRoleName || item.jobRole || "",
     reportingManager: item.reportingManagerName?.trim() || "—",
+    reportingManagerId: item.reportingManagerId ?? undefined,
     businessUnit: item.businessUnit ?? "",
     workLocation: item.workLocation ?? "",
     officeBranch: item.officeBranch ?? "",
@@ -579,6 +631,7 @@ export function toUiEmployeeFromList(item: ApiEmployeeListItem): Employee {
     allocationStatus:
       item.allocationStatus === "On Leave" ||
       item.allocationStatus === "Occupied" ||
+      item.allocationStatus === "Under Shadow" ||
       item.allocationStatus === "Free"
         ? item.allocationStatus
         : undefined,

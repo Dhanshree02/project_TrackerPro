@@ -1,11 +1,14 @@
 using Microsoft.EntityFrameworkCore;
 using PMS.API.Infrastructure.Persistence;
+using PMS.API.Modules.Audit.Services;
 using PMS.API.Modules.Catalogs.DTOs;
 using PMS.API.Modules.Catalogs.Models;
 
 namespace PMS.API.Modules.Catalogs.Services;
 
-public sealed partial class CatalogService(AppDbContext db) : ICatalogService
+public sealed partial class CatalogService(
+    AppDbContext db,
+    IModuleActivityLogService? activityLogs = null) : ICatalogService
 {
     public async Task<IReadOnlyList<SidebarModuleDto>> GetModulesAsync(CancellationToken ct = default)
     {

@@ -27,6 +27,13 @@ public static class PhoneRules
         return normalized.Length == 0 ? null : normalized;
     }
 
+    public static bool IsSame(string? a, string? b)
+    {
+        var na = NullIfEmpty(a);
+        var nb = NullIfEmpty(b);
+        return na is not null && nb is not null && string.Equals(na, nb, StringComparison.Ordinal);
+    }
+
     public static bool IsValid(string? value)
     {
         if (string.IsNullOrWhiteSpace(value)) return true;

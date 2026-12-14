@@ -43,6 +43,7 @@ export interface ApiProjectTeamCandidate {
   departmentId?: string | null;
   department?: string | null;
   subDepartment?: string | null;
+  isDirectReport?: boolean;
 }
 
 export interface CreateProjectTeamMemberPayload {
@@ -53,6 +54,8 @@ export interface CreateProjectTeamMemberPayload {
   isTeamLead?: boolean;
   resourceType: string;
   isShadowTeam?: boolean;
+  notes?: string;
+  requireReportingManagerApproval?: boolean;
 }
 
 export interface UpdateProjectTeamMemberPayload {

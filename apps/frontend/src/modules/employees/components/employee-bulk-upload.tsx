@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import {
+  AlertCircle,
   Download,
   Upload,
   X,
@@ -8,6 +9,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { toast } from "sonner";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -16,9 +18,11 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { downloadBase64Excel } from "@/lib/api/bulk-upload";
 import {
   downloadEmployeeBulkSample,
   uploadEmployeeBulk,
+  type EmployeeBulkUploadResult,
 } from "@/modules/employees/api/employees";
 import { cn } from "@/lib/utils";
 
@@ -34,6 +38,7 @@ export function EmployeeBulkUploadMenu({
   const [isDragging, setIsDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [downloadingSample, setDownloadingSample] = useState(false);
+  const [errorResult, setErrorResult] = useState<EmployeeBulkUploadResult | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handleDownloadSample = async () => {
@@ -64,6 +69,7 @@ export function EmployeeBulkUploadMenu({
     }
 
     setSelectedFile(file);
+    setErrorResult(null);
   };
 
   const handleUpload = async () => {
@@ -73,26 +79,24 @@ export function EmployeeBulkUploadMenu({
     }
 
     setUploading(true);
+    setErrorResult(null);
 
     try {
       const result = await uploadEmployeeBulk(selectedFile);
 
       if (result.errors && result.errors.length > 0) {
-        const detail = result.errors
-          .slice(0, 4)
-          .map((entry) => `Row ${entry.row}: ${entry.message}`)
-          .join(" ");
-        toast.error("Nothing was uploaded. Fix every row and try again.", {
-          description: detail || "One or more rows are not valid.",
-        });
-      } else if (result.created > 0) {
+        setErrorResult(result);
+        toast.error(
+          `Validation failed (${result.failed} row${result.failed === 1 ? "" : "s"} failed). Nothing was saved.`,
+        );
+        return;
+      }
+
+      if (result.created > 0) {
         onImported();
         toast.success(
           `${result.created} resource${result.created === 1 ? "" : "s"} successfully imported!`,
         );
-      }
-
-      if (result.created > 0 || (result.errors && result.errors.length > 0)) {
         setIsOpen(false);
         resetModal();
       }
@@ -104,9 +108,19 @@ export function EmployeeBulkUploadMenu({
     }
   };
 
+  const handleDownloadErrorReport = () => {
+    if (!errorResult?.errorReportBase64) return;
+    downloadBase64Excel(
+      errorResult.errorReportBase64,
+      errorResult.errorReportFileName || "resources-bulk-error-report.xlsx",
+    );
+    toast.success("Error report downloaded");
+  };
+
   const resetModal = () => {
     setSelectedFile(null);
     setIsDragging(false);
+    setErrorResult(null);
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
@@ -139,7 +153,10 @@ export function EmployeeBulkUploadMenu({
         <DialogContent
           disableAnimation
           overlayClassName="!duration-0 !animate-none"
-          className="max-w-xl gap-0 overflow-hidden rounded-[20px] border-border/70 bg-card p-0 shadow-2xl !duration-0 !animate-none"
+          className={cn(
+            "gap-0 overflow-hidden rounded-[20px] border-border/70 bg-card p-0 shadow-2xl !duration-0 !animate-none",
+            errorResult ? "max-w-3xl" : "max-w-xl",
+          )}
         >
           <div className="px-6 pb-2 pt-6">
             <DialogHeader className="space-y-1.5 text-left">
@@ -152,7 +169,7 @@ export function EmployeeBulkUploadMenu({
             </DialogHeader>
           </div>
 
-          <div className="space-y-6 px-6 py-5">
+          <div className="max-h-[70vh] space-y-6 overflow-y-auto px-6 py-5">
             <div className="flex items-start justify-between gap-4">
               <div className="min-w-0 space-y-1">
                 <h4 className="text-[15px] font-semibold tracking-[-0.016em] text-foreground">
@@ -180,7 +197,7 @@ export function EmployeeBulkUploadMenu({
                 <h4 className="text-[15px] font-semibold tracking-[-0.016em] text-foreground">
                   Add the file
                 </h4>
-                <span className="text-[13px] text-muted-foreground">Excel, up to 5 MB</span>
+                <span className="text-[13px] text-muted-foreground">Excel, up to 5 MB · All-or-nothing</span>
               </div>
 
               <input
@@ -246,8 +263,7 @@ export function EmployeeBulkUploadMenu({
                         size="icon"
                         onClick={(e) => {
                           e.stopPropagation();
-                          setSelectedFile(null);
-                          if (fileInputRef.current) fileInputRef.current.value = "";
+                          resetModal();
                         }}
                         aria-label="Remove file"
                       >
@@ -267,6 +283,79 @@ export function EmployeeBulkUploadMenu({
                 )}
               </div>
             </div>
+
+            {/* Strict Validation & Duplicate Error Report */}
+            {errorResult && errorResult.errors.length > 0 && (
+              <div className="space-y-3 rounded-xl border border-destructive/40 bg-destructive/5 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-start gap-2">
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
+                    <div>
+                      <p className="text-xs font-semibold text-destructive">
+                        Upload Rejected (Strict All-or-Nothing) — 0 resources imported
+                      </p>
+                      <p className="text-[11px] text-muted-foreground">
+                        Fix the validation or duplicate errors listed below and re-upload your Excel file.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <Badge
+                      variant="outline"
+                      className="border-destructive/40 bg-destructive/10 text-[11px] text-destructive"
+                    >
+                      {errorResult.failed} failed row{errorResult.failed === 1 ? "" : "s"} ·{" "}
+                      {errorResult.errors.length} error{errorResult.errors.length === 1 ? "" : "s"}
+                    </Badge>
+                    {errorResult.errorReportBase64 && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={handleDownloadErrorReport}
+                        className="h-7 gap-1.5 border-destructive/40 text-xs text-destructive hover:bg-destructive/10"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        Download Error Report (.xlsx)
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="max-h-56 overflow-auto rounded-lg border border-border bg-card">
+                  <table className="w-full text-left text-xs">
+                    <thead className="sticky top-0 border-b border-border bg-muted/70 text-[11px] uppercase tracking-wide text-muted-foreground">
+                      <tr>
+                        <th className="px-3 py-2 font-semibold">Row #</th>
+                        <th className="px-3 py-2 font-semibold">Resource / TK ID</th>
+                        <th className="px-3 py-2 font-semibold">Field</th>
+                        <th className="px-3 py-2 font-semibold">Error Message</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {errorResult.errors.map((err, idx) => (
+                        <tr key={`${err.row}-${err.field ?? ""}-${idx}`} className="hover:bg-destructive/5">
+                          <td className="whitespace-nowrap px-3 py-2 font-mono font-semibold text-destructive">
+                            Row {err.row}
+                          </td>
+                          <td
+                            className="max-w-[160px] truncate px-3 py-2 font-medium text-foreground"
+                            title={err.recordLabel || err.employeeCode || ""}
+                          >
+                            {err.recordLabel || err.employeeCode || "—"}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-muted-foreground">
+                            {err.field || "—"}
+                          </td>
+                          <td className="px-3 py-2 text-destructive">{err.message}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="flex items-center justify-end gap-2 border-t border-border/70 px-6 py-4">

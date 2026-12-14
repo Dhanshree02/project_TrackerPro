@@ -6,6 +6,8 @@ using PMS.API.Modules.Projects.DTOs;
 
 using PMS.API.Modules.Projects.Services;
 
+using PMS.API.Shared.BulkImport;
+
 using PMS.API.Shared.Common.Wrappers;
 
 using PMS.API.Shared.Constants;
@@ -40,7 +42,9 @@ public class ProjectsController(
 
     IProjectFeedbackService feedbackService,
 
-    IProjectAdditionalRequirementService additionalRequirementService) : ControllerBase
+    IProjectAdditionalRequirementService additionalRequirementService,
+
+    IProjectBulkImportService bulkImport) : ControllerBase
 
 {
 
@@ -122,6 +126,61 @@ public class ProjectsController(
 
         return CreatedAtAction(nameof(GetProjectById), new { id = project.Id }, ApiResponse<ProjectDto>.Ok(project));
 
+    }
+
+    [HttpGet("bulk/sample")]
+    [RequireRbac("projects", RbacAccessType.View)]
+    public async Task<IActionResult> BulkProjectsSample(CancellationToken ct)
+    {
+        var bytes = await bulkImport.BuildProjectsSampleAsync(ct);
+        return File(
+            bytes,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "projects-bulk-upload-sample.xlsx");
+    }
+
+    [HttpPost("bulk")]
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(BulkExcelHelper.MaxBytes)]
+    [RequireRbac("projects", RbacAccessType.Manage)]
+    public async Task<ActionResult<ApiResponse<BulkUploadResult>>> BulkUploadProjects(
+        [FromForm] BulkUploadFileRequest request,
+        CancellationToken ct)
+    {
+        BulkExcelHelper.ValidateExcelFile(request?.File);
+        await using var stream = request!.File.OpenReadStream();
+        var result = await bulkImport.ImportProjectsAsync(stream, ct);
+        return Ok(ApiResponse<BulkUploadResult>.Ok(result));
+    }
+
+    [HttpGet("wbs/bulk/sample")]
+    [RequireRbac("projects", RbacAccessType.View, "project-wbs")]
+    public async Task<IActionResult> BulkWbsSample(
+        [FromQuery] string? contractType = null,
+        [FromQuery] string? projectType = null,
+        CancellationToken ct = default)
+    {
+        var bytes = await bulkImport.BuildWbsSampleAsync(contractType, projectType, ct);
+        return File(
+            bytes,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "wbs-services-bulk-upload-sample.xlsx");
+    }
+
+    [HttpPost("wbs/bulk/validate")]
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(BulkExcelHelper.MaxBytes)]
+    [RequireRbac("projects", RbacAccessType.Manage, "project-wbs")]
+    public async Task<ActionResult<ApiResponse<WbsBulkValidationResult>>> BulkValidateWbs(
+        [FromForm] BulkUploadFileRequest request,
+        [FromQuery] string? contractType = null,
+        [FromQuery] string? projectType = null,
+        CancellationToken ct = default)
+    {
+        BulkExcelHelper.ValidateExcelFile(request?.File);
+        await using var stream = request!.File.OpenReadStream();
+        var result = await bulkImport.ValidateWbsRowsAsync(stream, contractType, projectType, ct);
+        return Ok(ApiResponse<WbsBulkValidationResult>.Ok(result));
     }
 
 
@@ -334,6 +393,21 @@ public class ProjectsController(
 
     }
 
+    [HttpPost("{projectId:guid}/services/bulk")]
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(BulkExcelHelper.MaxBytes)]
+    [RequireRbac("project-wbs", RbacAccessType.Manage)]
+    public async Task<ActionResult<ApiResponse<BulkUploadResult>>> BulkUploadProjectServices(
+        Guid projectId,
+        [FromForm] BulkUploadFileRequest request,
+        CancellationToken ct)
+    {
+        BulkExcelHelper.ValidateExcelFile(request?.File);
+        await using var stream = request!.File.OpenReadStream();
+        var result = await bulkImport.ImportProjectWbsAsync(projectId, stream, ct);
+        return Ok(ApiResponse<BulkUploadResult>.Ok(result));
+    }
+
 
 
     [HttpPut("{projectId:guid}/services/{serviceId:guid}")]
@@ -359,7 +433,7 @@ public class ProjectsController(
 
 
     [HttpPatch("{projectId:guid}/services/{serviceId:guid}/prerequisite")]
-    [RequireRbac("project-wbs", RbacAccessType.Manage)]
+    [RequireRbac("project-wbs", RbacAccessType.Manage, "project-invoices")]
     public async Task<ActionResult<ApiResponse<ProjectServiceDto>>> UpdateServicePrerequisite(
 
         Guid projectId,
@@ -491,6 +565,32 @@ public class ProjectsController(
 
         return CreatedAtAction(nameof(GetProjectTaskById), new { projectId, taskId = task.Id }, ApiResponse<ProjectTaskDto>.Ok(task));
 
+    }
+
+    [HttpGet("{projectId:guid}/tasks/bulk/sample")]
+    [RequireRbac("project-tasks", RbacAccessType.View)]
+    public async Task<IActionResult> BulkTasksSample(Guid projectId, CancellationToken ct)
+    {
+        var bytes = await bulkImport.BuildTasksSampleAsync(projectId, ct);
+        return File(
+            bytes,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "tasks-bulk-upload-sample.xlsx");
+    }
+
+    [HttpPost("{projectId:guid}/tasks/bulk")]
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(BulkExcelHelper.MaxBytes)]
+    [RequireRbac("project-tasks", RbacAccessType.Manage)]
+    public async Task<ActionResult<ApiResponse<BulkUploadResult>>> BulkUploadTasks(
+        Guid projectId,
+        [FromForm] BulkUploadFileRequest request,
+        CancellationToken ct)
+    {
+        BulkExcelHelper.ValidateExcelFile(request?.File);
+        await using var stream = request!.File.OpenReadStream();
+        var result = await bulkImport.ImportTasksAsync(projectId, stream, ct);
+        return Ok(ApiResponse<BulkUploadResult>.Ok(result));
     }
 
 
@@ -1853,7 +1953,7 @@ public class ProjectsController(
 
 
     [HttpPost("{projectId:guid}/allocation-requests")]
-    [RequireRbac("project-team", RbacAccessType.Manage)]
+    [RequireRbac("project-team", RbacAccessType.Manage, "team-dashboard", "my-team", "my-reportees", "all-employees")]
     public async Task<ActionResult<ApiResponse<ProjectResourceAllocationRequestDto>>> RequestAllocation(
         Guid projectId,
         [FromBody] CreateResourceAllocationRequest request,

@@ -249,6 +249,32 @@ catch (Exception ex)
     Log.Warning(ex, "Failed to schedule recurring Hangfire job for dedicated allocation PMO daily EOD reminders.");
 }
 
+// Register Recurring Customer Manager Change 2-Day HOD Daily EOD Reminder Job (Daily at 18:00 IST / 12:30 UTC)
+try
+{
+    RecurringJob.AddOrUpdate<PMS.API.Modules.Customers.Jobs.ClientManagerChangeReminderJob>(
+        "customer-manager-change-hod-eod-reminders",
+        job => job.ExecuteAsync(CancellationToken.None),
+        "30 12 * * *");
+}
+catch (Exception ex)
+{
+    Log.Warning(ex, "Failed to schedule recurring Hangfire job for customer manager change HOD EOD reminders.");
+}
+
+// Register Recurring Resource Allocation Reporting Manager EOD Reminder Job (Daily at 18:00 IST / 12:30 UTC)
+try
+{
+    RecurringJob.AddOrUpdate<PMS.API.Modules.Projects.Jobs.ResourceAllocationEodReminderJob>(
+        "resource-allocation-rm-eod-reminders",
+        job => job.ExecuteAsync(CancellationToken.None),
+        "30 12 * * *");
+}
+catch (Exception ex)
+{
+    Log.Warning(ex, "Failed to schedule recurring Hangfire job for resource allocation Reporting Manager EOD reminders.");
+}
+
 app.MapControllers();
 app.MapHealthChecks("/health").AllowAnonymous();
 if (app.Environment.IsDevelopment())

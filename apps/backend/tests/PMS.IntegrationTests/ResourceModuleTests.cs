@@ -521,6 +521,211 @@ public class ResourceModuleTests : IClassFixture<WebApplicationFactory<Program>>
     }
 
     [Fact]
+    public async Task CreateAndUpdateEmployee_RejectsEmergencyContactMatchingPhone()
+    {
+        _client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", await LoginAsync());
+
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var phone = "9" + Random.Shared.Next(100000000, 999999999).ToString();
+
+        var sameOnCreate = new
+        {
+            employeeCode = "TK-" + Random.Shared.Next(2000, 9999),
+            firstName = "Same",
+            lastName = "Phone",
+            workEmail = $"same.phone.{suffix}@acme.co",
+            phone,
+            emergencyContact = phone,
+        };
+        var createResp = await _client.PostAsJsonAsync("/api/v1/employees", sameOnCreate);
+        Assert.Equal(HttpStatusCode.BadRequest, createResp.StatusCode);
+        var createJson = await createResp.Content.ReadAsStringAsync();
+        Assert.Contains("different", createJson, StringComparison.OrdinalIgnoreCase);
+
+        var code = "TK-" + Random.Shared.Next(2000, 9999);
+        var validCreate = new
+        {
+            employeeCode = code,
+            firstName = "Diff",
+            lastName = "Phone",
+            workEmail = $"diff.phone.{suffix}@acme.co",
+            phone,
+            emergencyContact = "8" + phone[1..],
+        };
+        var okCreate = await _client.PostAsJsonAsync("/api/v1/employees", validCreate);
+        Assert.Equal(HttpStatusCode.Created, okCreate.StatusCode);
+
+        var sameOnUpdate = await _client.PutAsJsonAsync($"/api/v1/employees/{code}", new
+        {
+            emergencyContact = phone,
+        });
+        Assert.Equal(HttpStatusCode.Conflict, sameOnUpdate.StatusCode);
+        var updateJson = await sameOnUpdate.Content.ReadAsStringAsync();
+        Assert.Contains("different", updateJson, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task CreateAndUpdateEmployee_RejectsPostGradYearNotGreaterThanGradYear()
+    {
+        _client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", await LoginAsync());
+
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var sameYearCreate = new
+        {
+            employeeCode = "TK-" + Random.Shared.Next(2000, 9999),
+            firstName = "Grad",
+            lastName = "SameYear",
+            workEmail = $"grad.same.{suffix}@acme.co",
+            gradDegree = "B.A.",
+            gradYear = "2021",
+            postGradDegree = "M.A.",
+            postGradYear = "2021",
+        };
+        var sameResp = await _client.PostAsJsonAsync("/api/v1/employees", sameYearCreate);
+        Assert.Equal(HttpStatusCode.BadRequest, sameResp.StatusCode);
+        var sameJson = await sameResp.Content.ReadAsStringAsync();
+        Assert.Contains("greater than graduation passing year", sameJson, StringComparison.OrdinalIgnoreCase);
+
+        var code = "TK-" + Random.Shared.Next(2000, 9999);
+        var validCreate = new
+        {
+            employeeCode = code,
+            firstName = "Grad",
+            lastName = "Valid",
+            workEmail = $"grad.valid.{suffix}@acme.co",
+            gradDegree = "B.A.",
+            gradYear = "2021",
+            postGradDegree = "M.A.",
+            postGradYear = "2023",
+        };
+        var okResp = await _client.PostAsJsonAsync("/api/v1/employees", validCreate);
+        Assert.Equal(HttpStatusCode.Created, okResp.StatusCode);
+
+        var sameOnUpdate = await _client.PutAsJsonAsync($"/api/v1/employees/{code}", new
+        {
+            postGradYear = "2021",
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, sameOnUpdate.StatusCode);
+        var updateJson = await sameOnUpdate.Content.ReadAsStringAsync();
+        Assert.Contains("greater than graduation passing year", updateJson, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task ReportingManagerHierarchy_FiltersAndValidatesByDepartmentDesignationAndSubDepartment()
+    {
+        _client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", await LoginAsync());
+
+        var rulesResp = await _client.GetFromJsonAsync<ApiResponse<List<ReportingHierarchyRuleDto>>>(
+            "/api/v1/employees/meta/reporting-hierarchy");
+        Assert.NotNull(rulesResp?.Data);
+        Assert.Contains(rulesResp!.Data!, r => r.RoleKey == "Manager" && r.AllowedManagerRoles.Contains("Sr. Manager"));
+        Assert.Contains(rulesResp.Data!, r => r.RoleKey == "Leader" && !r.RequiresReportingManager);
+
+        var departments = (await _client.GetFromJsonAsync<ApiResponse<List<MetaOptionDto>>>(
+            "/api/v1/employees/meta/departments"))!.Data!;
+        var coreDept = departments.First(d => d.Name == "Core");
+        var opsDept = departments.First(d => d.Name == "Services - Operations");
+
+        var coreDesigs = (await _client.GetFromJsonAsync<ApiResponse<List<MetaOptionDto>>>(
+            $"/api/v1/employees/meta/designations?departmentId={coreDept.Id}"))!.Data!;
+        var cooDesig = coreDesigs.First(d => d.Name.Contains("Chief Operating Officer", StringComparison.OrdinalIgnoreCase));
+
+        var opsDesigs = (await _client.GetFromJsonAsync<ApiResponse<List<MetaOptionDto>>>(
+            $"/api/v1/employees/meta/designations?departmentId={opsDept.Id}"))!.Data!;
+        var socLead1 = opsDesigs.First(d => d.Name == "SOC Lead - I");
+        var socLead2 = opsDesigs.First(d => d.Name == "SOC Lead - II");
+        var principalMgr = opsDesigs.First(d => d.Name == "Principal Manager - I");
+        var socAnalyst = opsDesigs.First(d => d.Name == "SOC Analyst - I");
+
+        var coreElig = (await _client.GetFromJsonAsync<ApiResponse<ReportingManagerEligibilityDto>>(
+            $"/api/v1/employees/meta/reporting-managers/eligibility?departmentId={coreDept.Id}&designationId={cooDesig.Id}"))!.Data!;
+        Assert.False(coreElig.RequiresReportingManager);
+        Assert.Empty(coreElig.Managers);
+
+        var hrDept = departments.FirstOrDefault(d => d.Name == "Functional - HR");
+        if (hrDept is not null)
+        {
+            var hrDesigs = (await _client.GetFromJsonAsync<ApiResponse<List<MetaOptionDto>>>(
+                $"/api/v1/employees/meta/designations?departmentId={hrDept.Id}"))!.Data!;
+            var hrIntern = hrDesigs.FirstOrDefault(d => d.Name == "Intern");
+            if (hrIntern is not null)
+            {
+                var hrInternElig = (await _client.GetFromJsonAsync<ApiResponse<ReportingManagerEligibilityDto>>(
+                    $"/api/v1/employees/meta/reporting-managers/eligibility?departmentId={hrDept.Id}&designationId={hrIntern.Id}"))!.Data!;
+                Assert.True(hrInternElig.RequiresReportingManager);
+                Assert.NotEmpty(hrInternElig.Managers);
+                Assert.DoesNotContain(hrInternElig.Managers, m => string.Equals(m.DefaultRoleName, "Leader", StringComparison.OrdinalIgnoreCase));
+            }
+        }
+
+        var mgrElig = (await _client.GetFromJsonAsync<ApiResponse<ReportingManagerEligibilityDto>>(
+            $"/api/v1/employees/meta/reporting-managers/eligibility?departmentId={opsDept.Id}&designationId={socLead1.Id}"))!.Data!;
+        Assert.True(mgrElig.RequiresReportingManager);
+        Assert.Contains("Sr. Manager", mgrElig.AllowedManagerRoles);
+
+        var srMgrElig = (await _client.GetFromJsonAsync<ApiResponse<ReportingManagerEligibilityDto>>(
+            $"/api/v1/employees/meta/reporting-managers/eligibility?departmentId={opsDept.Id}&designationId={socLead2.Id}"))!.Data!;
+        Assert.True(srMgrElig.RequiresReportingManager);
+        Assert.Contains("Head Of Department", srMgrElig.AllowedManagerRoles);
+
+        var hodElig = (await _client.GetFromJsonAsync<ApiResponse<ReportingManagerEligibilityDto>>(
+            $"/api/v1/employees/meta/reporting-managers/eligibility?departmentId={opsDept.Id}&designationId={principalMgr.Id}"))!.Data!;
+        Assert.True(hodElig.RequiresReportingManager);
+        Assert.Contains("Leader", hodElig.AllowedManagerRoles);
+
+        foreach (var coreReportingSpec in new (string DeptName, string DesigName)[]
+        {
+            ("Functional - HR", "HR Head"),
+            ("Functional - Sales", "Director - Product Sales"),
+            ("Functional - Project Management", "Senior PMO - II"),
+            ("Functional - Project Management", "Senior Delivery Account Manager - II"),
+            ("Functional - Project Management", "Delivery Account Manager - II"),
+        })
+        {
+            var d = departments.FirstOrDefault(x => x.Name == coreReportingSpec.DeptName);
+            if (d is null) continue;
+            var dDesigs = (await _client.GetFromJsonAsync<ApiResponse<List<MetaOptionDto>>>(
+                $"/api/v1/employees/meta/designations?departmentId={d.Id}"))!.Data!;
+            var des = dDesigs.FirstOrDefault(x => x.Name == coreReportingSpec.DesigName);
+            if (des is null) continue;
+            var elig = (await _client.GetFromJsonAsync<ApiResponse<ReportingManagerEligibilityDto>>(
+                $"/api/v1/employees/meta/reporting-managers/eligibility?departmentId={d.Id}&designationId={des.Id}"))!.Data!;
+            Assert.True(elig.RequiresReportingManager);
+            Assert.Equal(["Leader"], elig.AllowedManagerRoles);
+        }
+
+        // Creating an SOC Lead - I (Manager) reporting to a Team Member (invalid) should be rejected with 400.
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var invalidMgrEmp = new
+        {
+            employeeCode = "TK-" + Random.Shared.Next(2000, 9999),
+            firstName = "Team",
+            lastName = "Member",
+            workEmail = $"tm.{suffix}@acme.co",
+            departmentId = opsDept.Id,
+            designationId = socAnalyst.Id,
+        };
+        var invalidMgrResp = await _client.PostAsJsonAsync("/api/v1/employees", invalidMgrEmp);
+        Assert.Equal(HttpStatusCode.Created, invalidMgrResp.StatusCode);
+        var invalidMgrId = (await invalidMgrResp.Content.ReadFromJsonAsync<ApiResponse<EmployeeDetailDto>>())!.Data!.Id;
+
+        var badHierarchy = await _client.PostAsJsonAsync("/api/v1/employees", new
+        {
+            employeeCode = "TK-" + Random.Shared.Next(2000, 9999),
+            firstName = "Soc",
+            lastName = "Manager",
+            workEmail = $"soc.mgr.{suffix}@acme.co",
+            departmentId = opsDept.Id,
+            designationId = socLead1.Id,
+            reportingManagerId = invalidMgrId,
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, badHierarchy.StatusCode);
+    }
+
+    [Fact]
     public async Task EmployeeCode_MustBeTkFormat_And_IsEditable()
     {
         _client.DefaultRequestHeaders.Authorization =
