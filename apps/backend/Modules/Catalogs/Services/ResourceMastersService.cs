@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using PMS.API.Infrastructure.Persistence;
 using PMS.API.Infrastructure.Persistence.Seeding;
+using PMS.API.Modules.Audit.Services;
 using PMS.API.Modules.Catalogs.DTOs;
 using PMS.API.Modules.Resources.Models;
 using PMS.API.Modules.Users.Models;
@@ -16,7 +17,9 @@ namespace PMS.API.Modules.Catalogs.Services;
 /// business units, work locations, degrees, certifications, and address cities.
 /// Assigned RBAC Role is chosen from <c>auth.tbl_roles</c> and stored as a foreign key.
 /// </summary>
-public sealed class ResourceMastersService(AppDbContext db) : IResourceMastersService
+public sealed class ResourceMastersService(
+    AppDbContext db,
+    IModuleActivityLogService? activityLogs = null) : IResourceMastersService
 {
     private static readonly Regex DomainPattern = new(
         @"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$",
@@ -80,6 +83,7 @@ public sealed class ResourceMastersService(AppDbContext db) : IResourceMastersSe
 
         await LinkHierarchyAsync(designation, department, rbac, subDepartment, ct);
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync("Department Hierarchy", designation.Id, $"{department.Name} — {designation.Name}", AuditActionNames.Created, $"Created hierarchy '{department.Name} / {designation.Name}' ({subDepartment}).", ct);
         return await LoadHierarchyRowAsync(designation.Id, ct);
     }
 
@@ -118,6 +122,7 @@ public sealed class ResourceMastersService(AppDbContext db) : IResourceMastersSe
         designation.DeletedAtUtc = null;
         await LinkHierarchyAsync(designation, department, rbac, subDepartment, ct);
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync("Department Hierarchy", designation.Id, $"{department.Name} — {designation.Name}", AuditActionNames.Updated, $"Updated hierarchy '{department.Name} / {designation.Name}' ({subDepartment}).", ct);
         return await LoadHierarchyRowAsync(designation.Id, ct);
     }
 
@@ -147,6 +152,7 @@ public sealed class ResourceMastersService(AppDbContext db) : IResourceMastersSe
         await db.SaveChangesAsync(ct);
         await RetireUnusedDepartmentAsync(departmentId, ct);
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync("Department Hierarchy", designation.Id, designation.Name, AuditActionNames.Deleted, $"Deleted hierarchy designation '{designation.Name}'.", ct);
     }
 
     private async Task RetireUnusedDepartmentAsync(Guid? departmentId, CancellationToken ct)
@@ -176,6 +182,7 @@ public sealed class ResourceMastersService(AppDbContext db) : IResourceMastersSe
         row.IsActive = false;
         db.EmailDomains.Remove(row);
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync("Work Email Domain", row.Id, row.DomainName, AuditActionNames.Deleted, $"Deleted email domain '{row.DomainName}'.", ct);
     }
 
     public Task<NamedMasterDto> CreateBusinessUnitAsync(string name, CancellationToken ct = default) =>
@@ -191,6 +198,7 @@ public sealed class ResourceMastersService(AppDbContext db) : IResourceMastersSe
         row.IsActive = false;
         db.BusinessUnits.Remove(row);
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync("Business Unit", row.Id, row.Name, AuditActionNames.Deleted, $"Deleted business unit '{row.Name}'.", ct);
     }
 
     public Task<NamedMasterDto> CreateWorkLocationAsync(string name, CancellationToken ct = default) =>
@@ -206,6 +214,7 @@ public sealed class ResourceMastersService(AppDbContext db) : IResourceMastersSe
         row.IsActive = false;
         db.WorkLocations.Remove(row);
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync("Work Location", row.Id, row.Name, AuditActionNames.Deleted, $"Deleted work location '{row.Name}'.", ct);
     }
 
     public Task<NamedMasterDto> CreateGraduationDegreeAsync(string name, CancellationToken ct = default) =>
@@ -221,6 +230,7 @@ public sealed class ResourceMastersService(AppDbContext db) : IResourceMastersSe
         row.IsActive = false;
         db.GraduationDegrees.Remove(row);
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync("Graduation Degree", row.Id, row.Name, AuditActionNames.Deleted, $"Deleted graduation degree '{row.Name}'.", ct);
     }
 
     public Task<NamedMasterDto> CreatePostGraduationDegreeAsync(string name, CancellationToken ct = default) =>
@@ -236,6 +246,7 @@ public sealed class ResourceMastersService(AppDbContext db) : IResourceMastersSe
         row.IsActive = false;
         db.PostGraduationDegrees.Remove(row);
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync("Post Graduation Degree", row.Id, row.Name, AuditActionNames.Deleted, $"Deleted post graduation degree '{row.Name}'.", ct);
     }
 
     public Task<NamedMasterDto> CreateCertificationAsync(string name, CancellationToken ct = default) =>
@@ -251,6 +262,7 @@ public sealed class ResourceMastersService(AppDbContext db) : IResourceMastersSe
         row.IsActive = false;
         db.Certifications.Remove(row);
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync("Certification", row.Id, row.Name, AuditActionNames.Deleted, $"Deleted certification '{row.Name}'.", ct);
     }
 
     public async Task<AddressCityDto> CreateAddressCityAsync(string name, string? line, CancellationToken ct = default)
@@ -272,6 +284,7 @@ public sealed class ResourceMastersService(AppDbContext db) : IResourceMastersSe
         row.IsActive = false;
         db.AddressCities.Remove(row);
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync("Address Railway Station", row.Id, row.Name, AuditActionNames.Deleted, $"Deleted railway station / address entry '{row.Name}'.", ct);
     }
 
     private async Task<DepartmentHierarchyBundleDto> BuildHierarchyBundleAsync(CancellationToken ct)
@@ -467,6 +480,7 @@ public sealed class ResourceMastersService(AppDbContext db) : IResourceMastersSe
             row.DisplayName = domain;
             row.IsActive = true;
             await db.SaveChangesAsync(ct);
+            await LogSettingsAsync("Work Email Domain", row.Id, row.DomainName, AuditActionNames.Updated, $"Updated email domain '{row.DomainName}'.", ct);
             return MapEmail(row);
         }
 
@@ -483,6 +497,7 @@ public sealed class ResourceMastersService(AppDbContext db) : IResourceMastersSe
             keeper.DomainName = domain;
             keeper.DisplayName = domain;
             await db.SaveChangesAsync(ct);
+            await LogSettingsAsync("Work Email Domain", keeper.Id, keeper.DomainName, AuditActionNames.Created, $"Created email domain '{keeper.DomainName}'.", ct);
             return MapEmail(keeper);
         }
 
@@ -499,6 +514,7 @@ public sealed class ResourceMastersService(AppDbContext db) : IResourceMastersSe
         };
         db.EmailDomains.Add(created);
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync("Work Email Domain", created.Id, created.DomainName, AuditActionNames.Created, $"Created email domain '{created.DomainName}'.", ct);
         return MapEmail(created);
     }
 
@@ -685,6 +701,7 @@ public sealed class ResourceMastersService(AppDbContext db) : IResourceMastersSe
             row.Line = line;
             row.IsActive = true;
             await db.SaveChangesAsync(ct);
+            await LogSettingsAsync("Address Railway Station", row.Id, row.Name, AuditActionNames.Updated, $"Updated railway station / address entry '{row.Name}'.", ct);
             return row;
         }
 
@@ -701,6 +718,7 @@ public sealed class ResourceMastersService(AppDbContext db) : IResourceMastersSe
             keeper.Name = name;
             keeper.Line = line;
             await db.SaveChangesAsync(ct);
+            await LogSettingsAsync("Address Railway Station", keeper.Id, keeper.Name, AuditActionNames.Created, $"Created railway station / address entry '{keeper.Name}'.", ct);
             return keeper;
         }
 
@@ -717,6 +735,7 @@ public sealed class ResourceMastersService(AppDbContext db) : IResourceMastersSe
         };
         db.AddressCities.Add(created);
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync("Address Railway Station", created.Id, created.Name, AuditActionNames.Created, $"Created railway station / address entry '{created.Name}'.", ct);
         return created;
     }
 
@@ -749,6 +768,7 @@ public sealed class ResourceMastersService(AppDbContext db) : IResourceMastersSe
             writeName(row, name);
             markActive(row);
             await db.SaveChangesAsync(ct);
+            await LogSettingsAsync(label, row.Id, name, AuditActionNames.Updated, $"Updated {label.ToLowerInvariant()} '{name}'.", ct);
             return map(row);
         }
 
@@ -764,13 +784,20 @@ public sealed class ResourceMastersService(AppDbContext db) : IResourceMastersSe
             markActive(keeper);
             writeName(keeper, name);
             await db.SaveChangesAsync(ct);
+            await LogSettingsAsync(label, keeper.Id, name, AuditActionNames.Created, $"Created {label.ToLowerInvariant()} '{name}'.", ct);
             return map(keeper);
         }
 
         var created = await create();
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync(label, created.Id, name, AuditActionNames.Created, $"Created {label.ToLowerInvariant()} '{name}'.", ct);
         return map(created);
     }
+
+    private Task LogSettingsAsync(string entityType, Guid entityId, string entityName, string action, string details, CancellationToken ct) =>
+        activityLogs is null
+            ? Task.CompletedTask
+            : activityLogs.LogAsync(AuditModuleNames.Settings, entityType, entityId.ToString(), entityName, action, details, ct);
 
     private async Task<IReadOnlyList<NamedMasterDto>> ListEmailDomainsAsync(CancellationToken ct) =>
         await db.EmailDomains

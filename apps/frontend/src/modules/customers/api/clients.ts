@@ -236,6 +236,46 @@ export async function updateClient(
   return updated;
 }
 
+export const KYC_MAX_FILE_BYTES = 20 * 1024 * 1024; // 20 MB
+
+export const KYC_FILE_ACCEPT =
+  ".pdf,.doc,.docx,.png,.jpg,.jpeg,.webp,.gif,.txt,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,image/*";
+
+const BLOCKED_KYC_EXCEL_EXTENSIONS = new Set([
+  "xls",
+  "xlsx",
+  "xlsm",
+  "xlsb",
+  "xlt",
+  "xltx",
+  "xltm",
+  "xlam",
+  "xla",
+]);
+
+const BLOCKED_KYC_EXCEL_MIME_PREFIXES = [
+  "application/vnd.ms-excel",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml",
+];
+
+/** Returns an error message when a selected KYC file is empty, exceeds 20 MB, or is an Excel format. */
+export function validateKycDocumentFile(file: File): string | null {
+  if (file.size === 0) {
+    return "The selected KYC document is empty. Please upload a valid file.";
+  }
+  if (file.size > KYC_MAX_FILE_BYTES) {
+    return "KYC document size cannot exceed 20 MB.";
+  }
+  const parts = file.name.trim().split(".");
+  const ext = parts.length > 1 ? parts[parts.length - 1].toLowerCase() : "";
+  const mime = (file.type || "").toLowerCase();
+  const isExcelMime = BLOCKED_KYC_EXCEL_MIME_PREFIXES.some((prefix) => mime.startsWith(prefix));
+  if (BLOCKED_KYC_EXCEL_EXTENSIONS.has(ext) || isExcelMime) {
+    return "Excel files (.xls, .xlsx, .xlsm, .xlsb, etc.) are not allowed for KYC documents. Please upload a PDF, image, or Word document.";
+  }
+  return null;
+}
+
 /** POST /api/v1/clients/{id}/kyc — uploads the KYC document into Documents/KYC. */
 export async function uploadClientKyc(id: string, file: File): Promise<ApiClient> {
   const formData = new FormData();

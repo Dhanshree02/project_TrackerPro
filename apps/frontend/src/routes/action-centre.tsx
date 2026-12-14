@@ -7,7 +7,7 @@ export const Route = createFileRoute("/action-centre")({
   }),
   head: () => ({
     meta: [
-      { title: "Action Centre — Pulse PMO" },
+      { title: "Action Center — Pulse PMO" },
       {
         name: "description",
         content: "Bucket list, timesheets, approvals and alerts in one place.",

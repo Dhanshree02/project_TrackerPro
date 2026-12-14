@@ -565,4 +565,153 @@ public class ResourceAllocationSlaIntegrationTests : IClassFixture<WebApplicatio
             Assert.Contains(project.TeamLeadId.Value, recipientIds);
         }
     }
+
+    [Fact]
+    public async Task DirectReport_Allocation_AddedImmediately_WithoutApproval_AndPmoReceivesNotificationOnly()
+    {
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        var project = await db.Projects.FirstOrDefaultAsync(p => p.DeletedAtUtc == null);
+        Assert.NotNull(project);
+
+        var assignedIds = await db.ProjectTeamMembers
+            .Where(m => m.ProjectId == project.Id && m.DeletedAtUtc == null)
+            .Select(m => m.EmployeeId)
+            .ToListAsync();
+
+        var pair = await (
+            from e in db.Employees
+            join mgr in db.Employees on e.ReportingManagerId equals mgr.Id
+            where e.DeletedAtUtc == null
+                && mgr.DeletedAtUtc == null
+                && !assignedIds.Contains(e.Id)
+                && (e.Status == null || e.Status.StartsWith("Active"))
+                && e.EmploymentType != "Intern"
+                && !e.EmployeeCode.StartsWith("TKI-")
+                && (e.Role == null || !e.Role.ToLower().Contains("intern"))
+            select new { Candidate = e, Manager = mgr }
+        ).FirstOrDefaultAsync();
+
+        if (pair == null) return;
+
+        var mgrClient = _factory.CreateClient();
+        mgrClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "dev-bypass-token");
+        mgrClient.DefaultRequestHeaders.Add("X-User-Email", pair.Manager.WorkEmail);
+        mgrClient.DefaultRequestHeaders.Add("X-User-Id", pair.Manager.Id.ToString());
+        mgrClient.DefaultRequestHeaders.Add("X-User-Role", pair.Manager.Role ?? "ProjectManager");
+
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var res = await mgrClient.PostAsJsonAsync(
+            $"/api/v1/projects/{project.Id}/allocation-requests",
+            new CreateResourceAllocationRequest(
+                EmployeeId: pair.Candidate.Id,
+                AllocationStartDate: today,
+                AllocationEndDate: today.AddDays(30),
+                Billability: "Billable",
+                IsTeamLead: false,
+                ResourceType: "Dedicated",
+                IsShadowTeam: false));
+
+        Assert.Equal(System.Net.HttpStatusCode.Created, res.StatusCode);
+        var body = await res.Content.ReadFromJsonAsync<PMS.API.Shared.Common.Wrappers.ApiResponse<ProjectResourceAllocationRequestDto>>();
+        Assert.NotNull(body?.Data);
+        Assert.Equal("Approved", body.Data.Status);
+
+        var addedMember = await db.ProjectTeamMembers
+            .AsNoTracking()
+            .FirstOrDefaultAsync(m => m.ProjectId == project.Id && m.EmployeeId == pair.Candidate.Id && m.DeletedAtUtc == null);
+        Assert.NotNull(addedMember);
+
+        var slaExists = await db.SlaInstances
+            .AsNoTracking()
+            .AnyAsync(i => i.EntityId == body.Data.Id && i.ActivityType == "Resource Allocation Approval");
+        Assert.False(slaExists);
+
+        var allocTaskCode = $"ALLOC-{body.Data.Id.ToString()[..8].ToUpper()}";
+        var approvalNotifCount = await db.ActionNotifications
+            .AsNoTracking()
+            .CountAsync(n => n.RelatedTask == allocTaskCode && n.Type == "Resource Allocation Approval");
+        Assert.Equal(0, approvalNotifCount);
+    }
+
+    [Fact]
+    public async Task CrossTeam_DedicatedAllocation_RoutesToReportingManager_NotPmoApprovals()
+    {
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        var project = await db.Projects.FirstOrDefaultAsync(p => p.DeletedAtUtc == null);
+        Assert.NotNull(project);
+
+        var assignedIds = await db.ProjectTeamMembers
+            .Where(m => m.ProjectId == project.Id && m.DeletedAtUtc == null)
+            .Select(m => m.EmployeeId)
+            .ToListAsync();
+
+        var pmoUser = await db.Employees
+            .FirstOrDefaultAsync(e => e.DeletedAtUtc == null
+                && ((e.Role != null && e.Role.Contains("PMO"))
+                    || (e.SubDepartment != null && e.SubDepartment.ToLower().Contains("pmo"))));
+
+        var candidate = await db.Employees
+            .FirstOrDefaultAsync(e => e.DeletedAtUtc == null
+                && e.ReportingManagerId != null
+                && !assignedIds.Contains(e.Id)
+                && (pmoUser == null || e.ReportingManagerId != pmoUser.Id)
+                && (e.Status == null || e.Status.StartsWith("Active"))
+                && e.EmploymentType != "Intern"
+                && !e.EmployeeCode.StartsWith("TKI-")
+                && (e.Role == null || !e.Role.ToLower().Contains("intern")));
+
+        if (candidate == null) return;
+
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var res = await _client.PostAsJsonAsync(
+            $"/api/v1/projects/{project.Id}/allocation-requests",
+            new CreateResourceAllocationRequest(
+                EmployeeId: candidate.Id,
+                AllocationStartDate: today,
+                AllocationEndDate: today.AddDays(30),
+                Billability: "Billable",
+                IsTeamLead: false,
+                ResourceType: "Dedicated",
+                IsShadowTeam: false));
+
+        var body = await res.Content.ReadFromJsonAsync<PMS.API.Shared.Common.Wrappers.ApiResponse<ProjectResourceAllocationRequestDto>>();
+        Assert.NotNull(body?.Data);
+        Assert.Equal("Pending", body.Data.Status);
+        Assert.Equal(candidate.ReportingManagerId, body.Data.ApproverEmployeeId);
+
+        if (pmoUser != null)
+        {
+            var allocTaskCode = $"ALLOC-{body.Data.Id.ToString()[..8].ToUpper()}";
+            var pmoApprovalNotifs = await db.ActionNotifications
+                .AsNoTracking()
+                .Where(n => n.RelatedTask == allocTaskCode
+                    && n.RecipientEmployeeId == pmoUser.Id
+                    && n.Type == "Resource Allocation Approval")
+                .ToListAsync();
+            Assert.Empty(pmoApprovalNotifs);
+
+            var pmoInfoNotifs = await db.ActionNotifications
+                .AsNoTracking()
+                .Where(n => n.RelatedTask == allocTaskCode
+                    && n.RecipientEmployeeId == pmoUser.Id
+                    && n.Type == "Resource Allocation")
+                .ToListAsync();
+            Assert.NotEmpty(pmoInfoNotifs);
+
+            var pmoClient = _factory.CreateClient();
+            pmoClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "dev-bypass-token");
+            pmoClient.DefaultRequestHeaders.Add("X-User-Email", pmoUser.WorkEmail);
+            pmoClient.DefaultRequestHeaders.Add("X-User-Id", pmoUser.Id.ToString());
+            pmoClient.DefaultRequestHeaders.Add("X-User-Role", "PMO");
+
+            var pmoApprovals = await pmoClient.GetFromJsonAsync<PMS.API.Shared.Common.Wrappers.ApiResponse<IReadOnlyList<ProjectResourceAllocationRequestDto>>>(
+                "/api/v1/action-centre/allocation-approvals");
+            Assert.NotNull(pmoApprovals?.Data);
+            Assert.DoesNotContain(pmoApprovals.Data, r => r.Id == body.Data.Id);
+        }
+    }
 }

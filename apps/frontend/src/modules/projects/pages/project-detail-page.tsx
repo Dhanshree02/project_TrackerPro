@@ -2,11 +2,13 @@ import { getRouteApi, Link, Navigate, notFound } from "@tanstack/react-router";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { Loader2, ChevronRight, ChevronLeft, Calendar, Wallet, Lock, UserPlus, Eye, Pencil, Trash2, MoreHorizontal, X, Star, MessageSquare, Send, Check, CheckCircle2, Search, AlertTriangle, Award, Plus, ShieldCheck, Paperclip, Briefcase, Users, Clock, CalendarDays, ChevronDown, Building2, FolderOpen, Folder, FileText, Play, ChevronsDown, ChevronsUp, Archive, Download, Crown, Edit2, RotateCw } from "lucide-react";
+import { Loader2, ChevronRight, ChevronLeft, Calendar, Wallet, Lock, UserPlus, Eye, Pencil, Trash2, MoreHorizontal, X, Star, MessageSquare, Send, Check, CheckCircle2, Search, AlertTriangle, Award, Plus, ShieldCheck, Paperclip, Briefcase, Users, Clock, CalendarDays, ChevronDown, Building2, FolderOpen, Folder, FileText, Play, ChevronsDown, ChevronsUp, Archive, Download, Crown, Edit2, RotateCw, History } from "lucide-react";
 
 import { toast } from "sonner";
 
 import { AppShell } from "@/components/app-shell";
+import { BulkUploadModal } from "@/components/bulk-upload-modal";
+import { ModuleActivityLogsPanel } from "@/components/module-activity-logs";
 import { DisclosureButtonIcon, DisclosureTriangleIcon } from "@/components/disclosure-controls";
 
 import { Button } from "@/components/ui/button";
@@ -977,7 +979,7 @@ function DateRangePicker({
 
             <div className="mt-1.5 rounded bg-amber-500/10 border border-amber-500/20 px-2 py-1 text-[11px] font-medium text-amber-600 dark:text-amber-400">
 
-              Note: This resource is dedicated on another project. You have to get approval from the PMO.
+              Note: This resource is dedicated on another project. Allocation requires approval from their Reporting Manager.
 
             </div>
 
@@ -1245,7 +1247,7 @@ const projectDetailRoute = getRouteApi("/projects/$projectId");
 
 
 
-const tabs = ["Overview", "WBS", "Team", "Tasks", "Health"] as const;
+const tabs = ["Overview", "WBS", "Team", "Tasks", "Health", "Activity Logs"] as const;
 
 type Tab = (typeof tabs)[number];
 
@@ -1339,6 +1341,8 @@ export function ProjectDetailPage() {
     user,
 
     isAdmin,
+
+    isAdminLogin,
 
     isDhanshree,
 
@@ -2081,6 +2085,7 @@ export function ProjectDetailPage() {
     Team: "project-team",
     Tasks: "project-tasks",
     Health: "project-health",
+    "Activity Logs": "project-detail",
   };
 
   const visibleTabs: Tab[] = (
@@ -2089,7 +2094,7 @@ export function ProjectDetailPage() {
       : isAccounts
         ? (["Overview", "WBS"] as Tab[])
         : ([...tabs] as Tab[])
-  ).filter((t) => isAdmin || isDhanshree || canView(tabCodes[t]));
+  ).filter((t) => (t === "Activity Logs" ? isAdminLogin : (isAdmin || isDhanshree || (isAccounts && t === "WBS") || canView(tabCodes[t]))));
 
   const useDhWorkspace = isDhanshree || isPmFamily || isPmoFamily || isSales;
 
@@ -3469,6 +3474,12 @@ export function ProjectDetailPage() {
 
 
 
+          {tab === "Activity Logs" && isAdminLogin && (
+            <ModuleActivityLogsPanel module="projects" entityId={project.id} />
+          )}
+
+
+
           {tab === "Tasks" &&
 
             (useDhWorkspace ? (
@@ -4210,6 +4221,22 @@ function WbsTab({
                 <span>Show Inactive/Deleted</span>
 
               </label>
+
+              {canManageWbs && isApiGuid(project.id) && (
+                <BulkUploadModal
+                  triggerLabel="Bulk Upload WBS"
+                  title="Bulk Upload WBS Services"
+                  description="Add multiple Section A services to this project using the standard WBS Excel template."
+                  samplePath={`/api/v1/projects/wbs/bulk/sample?contractType=${encodeURIComponent(project.contractType || "")}&projectType=${encodeURIComponent(project.projectType || "")}`}
+                  sampleFileName="wbs-services-bulk-upload-sample.xlsx"
+                  uploadPath={`/api/v1/projects/${project.id}/services/bulk`}
+                  itemNoun="service"
+                  onImported={() => {
+                    setRefreshCount((c) => c + 1);
+                    onServicesRefreshed?.();
+                  }}
+                />
+              )}
 
               <Button
 
@@ -5758,75 +5785,7 @@ function OverviewTab({
 
           </div>
 
-          {canViewSpm && (
-
-            <LeadershipBlock
-
-              title="Senior Project Managers"
-
-              role="Senior Project Manager"
-
-              people={spms}
-
-              unassigned={spms.length === 0}
-
-              project={project}
-
-              viewOnly={!canManageSpm}
-
-              onLeadershipSaved={onLeadershipSaved}
-
-            />
-
-          )}
-
-
-
-          {canViewPm && (
-
-            <LeadershipBlock
-
-              title="Project Managers"
-
-              role="Project Manager"
-
-              people={pms}
-
-              unassigned={pms.length === 0}
-
-              project={project}
-
-              viewOnly={!canManagePm}
-
-              onLeadershipSaved={onLeadershipSaved}
-
-            />
-
-          )}
-
-
-
-          {canViewTl && (
-
-            <LeadershipBlock
-
-              title="Team Leads"
-
-              role="Team Lead"
-
-              people={tls}
-
-              unassigned={tls.length === 0}
-
-              project={project}
-
-              viewOnly={!canManageTl}
-
-              onLeadershipSaved={onLeadershipSaved}
-
-            />
-
-          )}
+          {/* Senior Project Managers, Project Managers, and Team Leads cards hidden in Overview */}
 
         </aside>
 
@@ -9683,6 +9642,7 @@ function DhTasksTab({
   const [catalogAbbrMap, setCatalogAbbrMap] = useState<Record<string, string>>(() => ({ ...defaultCatalogAbbrs }));
 
   const [apiTasksLoading, setApiTasksLoading] = useState(useApiTasks);
+  const [tasksReloadTick, setTasksReloadTick] = useState(0);
 
   const [apiPool, setApiPool] = useState<{ person: Person; isProjectTeam: boolean; isShadowTeam: boolean }[] | null>(null);
 
@@ -10036,7 +9996,7 @@ function DhTasksTab({
 
     };
 
-  }, [project.id, useApiTasks, refreshKey]);
+  }, [project.id, useApiTasks, refreshKey, tasksReloadTick]);
 
 
 
@@ -10485,12 +10445,26 @@ function DhTasksTab({
 
         </div>
 
-        <div className="text-xs text-muted-foreground">
+        <div className="flex items-center gap-3">
+          {!readOnly && useApiTasks && (
+            <BulkUploadModal
+              triggerLabel="Bulk Upload Tasks"
+              title="Bulk Upload Project Tasks"
+              description="Import tasks across ready project services using the standard Excel template."
+              samplePath={`/api/v1/projects/${project.id}/tasks/bulk/sample`}
+              sampleFileName="tasks-bulk-upload-sample.xlsx"
+              uploadPath={`/api/v1/projects/${project.id}/tasks/bulk`}
+              itemNoun="task"
+              onImported={() => setTasksReloadTick((t) => t + 1)}
+            />
+          )}
+          <div className="text-xs text-muted-foreground">
 
-          {filteredTree.length} service{filteredTree.length !== 1 ? "s" : ""}
+            {filteredTree.length} service{filteredTree.length !== 1 ? "s" : ""}
 
-          {taskQuery.trim() ? " matched" : ""}
+            {taskQuery.trim() ? " matched" : ""}
 
+          </div>
         </div>
 
       </div>
@@ -14070,6 +14044,12 @@ function DhTeamTab({
                     isTeamLead: Boolean(extras?.asTeamLead),
                     isShadowTeam: false,
                   });
+                  if (req?.status === "Approved") {
+                    await reloadApiTeam();
+                    toast.success(`${req.employeeName || newRow.person.name} added to Project Team`);
+                    setShowAddModal(false);
+                    return;
+                  }
                   if (req) {
                     const desc = [
                       `Resource: ${req.employeeName || newRow.person.name}${req.employeeCode ? ` (${req.employeeCode})` : ""}`,
@@ -14100,7 +14080,7 @@ function DhTeamTab({
                       ],
                     }]);
                   }
-                  const targetApprover = req.approverName || (newRow.resourceType === "Dedicated" ? "PMO" : "Reporting Manager");
+                  const targetApprover = req?.approverName || "Reporting Manager";
                   toast.success(
                     `Allocation approval request sent to ${targetApprover} for approval`
                   );
@@ -15277,7 +15257,7 @@ function AddTeamMemberModal({
   };
 
   const dedicatedElsewhere = allocationBookings.find(isDedicatedBooking);
-  const approvalGoesToPmo = resourceType === "Dedicated" || Boolean(dedicatedElsewhere);
+  const isDirectReportCandidate = Boolean(selectedCandidate?.isDirectReport);
 
 
 
@@ -15538,11 +15518,11 @@ function AddTeamMemberModal({
 
           {teamType === "project" && (
             <p className="mt-2 text-xs text-muted-foreground">
-              {approvalGoesToPmo
-                ? dedicatedElsewhere
-                  ? `This person is Dedicated on ${dedicatedElsewhere.projectName}. This request goes to every PMO and Admin. The person joins this team after one of them approves.`
-                  : "This request goes to every PMO and Admin. The person joins this team after one of them approves."
-                : "This request goes to this person's reporting manager. The person joins this team after that manager approves."}
+              {isDirectReportCandidate
+                ? "This resource reports directly to you. They will be added to the project team immediately without additional approval (PMO will be notified)."
+                : dedicatedElsewhere
+                  ? `This person is Dedicated on ${dedicatedElsewhere.projectName}. Approval is requested from their Reporting Manager (PMO will be notified).`
+                  : "Approval is requested from this person's Reporting Manager. PMO receives a notification of the request only."}
             </p>
           )}
 
@@ -15620,7 +15600,7 @@ function ProjectAllocationRequestsModal({
       <div className="space-y-4">
         <div className="flex items-center justify-between">
           <p className="text-xs text-muted-foreground">
-            Status and decision updates from PMO and Reporting Managers for resource allocation requests.
+            Status and decision updates from Reporting Managers for resource allocation requests.
           </p>
           <button
             type="button"
@@ -15713,7 +15693,7 @@ function ProjectAllocationRequestsModal({
                       </td>
                       <td className="px-3 py-2.5 text-center text-xs">
                         <span className="font-medium text-foreground">
-                          {req.approverName || (req.resourceType === "Dedicated" ? "PMO" : "Reporting Manager")}
+                          {req.approverName || "Reporting Manager"}
                         </span>
                       </td>
                       <td className="px-3 py-2.5 text-center">
@@ -19564,15 +19544,6 @@ function InterviewSchedulingPanel({ project, isEM: _isEM, canManage = true }: { 
           <p className="mx-auto mt-1 max-w-md text-xs text-muted-foreground">
             Schedule an interview for a team member added on the Team tab.
           </p>
-          {canManage && (
-            <button
-              type="button"
-              onClick={openSchedule}
-              className="mt-4 inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90"
-            >
-              <Plus className="h-3.5 w-3.5" /> Schedule Interview
-            </button>
-          )}
         </div>
       ) : (
         <div className="overflow-x-auto rounded-lg border border-border">
@@ -20014,9 +19985,29 @@ function WbsPrerequisiteSection({
 
   const knownPeople = useDhStore((s) => s.knownPeople);
 
-  const { user, isSales, isViewOnly } = useRoleContext();
+  const { user, isSales, isViewOnly, isAccounts } = useRoleContext();
 
   const effectiveReadOnly = readOnly || isViewOnly;
+
+  // Billing Status is updated strictly by Accounts; PMO and other roles see it as read-only text/badge.
+  const canEditBillingStatus = !isViewOnly && isAccounts;
+
+  const renderBillingStatusBadge = (statusValue?: string | null) => {
+    const label = statusValue || "Advance Pending";
+    const isCleared = label === "Advance Received" || label === "Advance Not Required";
+    return (
+      <span
+        className={cn(
+          "inline-flex items-center justify-center rounded-md border px-2.5 py-1 text-[11px] font-medium whitespace-nowrap",
+          isCleared
+            ? "border-emerald-300/70 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+            : "border-amber-300/70 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+        )}
+      >
+        {label}
+      </span>
+    );
+  };
 
   const [assignModalMode, setAssignModalMode] = useState<null | "pm" | "spm">(null);
 
@@ -20483,6 +20474,8 @@ function WbsPrerequisiteSection({
   const handleServiceChange = (serviceId: string, field: "collectionStatus" | "validationStatus" | "billingStatus", value: string) => {
 
     if (isViewOnly) return;
+    if (field === "billingStatus" && !canEditBillingStatus) return;
+    if (field !== "billingStatus" && effectiveReadOnly) return;
 
     const targetSvc = servicesList.find((s) => s.serviceId === serviceId);
 
@@ -20506,8 +20499,6 @@ function WbsPrerequisiteSection({
 
     dhStore.setServicePrereqStatus(project.id, serviceId, field, value, user.id, user.name);
 
-    toast.success("Service status updated successfully");
-
     if (isApiGuid(project.id) && isApiGuid(serviceId)) {
 
       const payload: { collectionStatus?: string; validationStatus?: string; billingStatus?: string } = { [field]: value };
@@ -20522,15 +20513,21 @@ function WbsPrerequisiteSection({
 
         .then(() => {
 
+          toast.success("Service status updated successfully");
+
           onServicesRefreshed?.();
 
         })
 
-        .catch(() => {
+        .catch((err) => {
 
-          toast.error("Could not save the service status");
+          toast.error(err instanceof Error ? err.message : "Could not save the service status");
 
         });
+
+    } else {
+
+      toast.success("Service status updated successfully");
 
     }
 
@@ -21000,14 +20997,18 @@ function WbsPrerequisiteSection({
 
                           <td className="px-3 py-2.5 text-center align-middle">
 
-                            <SearchableSelect
-                              value={svc.billingStatus ?? "Advance Pending"}
-                              disabled={effectiveReadOnly || isDeleted || isReady || (!isResourceDept && (!isCollected || !isValidated))}
-                              onChange={(value) => handleServiceChange(svc.serviceId, "billingStatus", value)}
-                              options={["Advance Pending", "Advance Received", "Advance Not Required"]}
-                              clearable={false}
-                              showSearch={false}
-                            />
+                            {canEditBillingStatus ? (
+                              <SearchableSelect
+                                value={svc.billingStatus ?? "Advance Pending"}
+                                disabled={isDeleted || isReady || (!isResourceDept && (!isCollected || !isValidated))}
+                                onChange={(value) => handleServiceChange(svc.serviceId, "billingStatus", value)}
+                                options={["Advance Pending", "Advance Received", "Advance Not Required"]}
+                                clearable={false}
+                                showSearch={false}
+                              />
+                            ) : (
+                              renderBillingStatusBadge(svc.billingStatus)
+                            )}
 
                           </td>
 
@@ -21281,33 +21282,37 @@ function WbsPrerequisiteSection({
 
                             <td className="px-3 py-2.5 text-center align-middle">
 
-                              <SearchableSelect
-                                value={localServiceStatus[svc.serviceId]?.modBillingStatus ?? wbsSvc.modBillingStatus ?? "Advance Pending"}
-                                disabled={effectiveReadOnly || Boolean(isModified && wbsSvc.modIsReady) || (!isResourceDept && ((localServiceStatus[svc.serviceId]?.modCollectionStatus ?? wbsSvc.modCollectionStatus) !== "Collected" || (localServiceStatus[svc.serviceId]?.modValidationStatus ?? wbsSvc.modValidationStatus) !== "Validated"))}
-                                options={["Advance Pending", "Advance Received", "Advance Not Required"]}
-                                clearable={false}
-                                showSearch={false}
-                                onChange={(value) => {
-                                  const val = value;
+                              {canEditBillingStatus ? (
+                                <SearchableSelect
+                                  value={localServiceStatus[svc.serviceId]?.modBillingStatus ?? wbsSvc.modBillingStatus ?? "Advance Pending"}
+                                  disabled={Boolean(isModified && wbsSvc.modIsReady) || (!isResourceDept && ((localServiceStatus[svc.serviceId]?.modCollectionStatus ?? wbsSvc.modCollectionStatus) !== "Collected" || (localServiceStatus[svc.serviceId]?.modValidationStatus ?? wbsSvc.modValidationStatus) !== "Validated"))}
+                                  options={["Advance Pending", "Advance Received", "Advance Not Required"]}
+                                  clearable={false}
+                                  showSearch={false}
+                                  onChange={(value) => {
+                                    const val = value;
 
-                                  setLocalServiceStatus((prev) => ({
+                                    setLocalServiceStatus((prev) => ({
 
-                                    ...prev,
+                                      ...prev,
 
-                                    [svc.serviceId]: { ...(prev[svc.serviceId] || {}), modBillingStatus: val },
+                                      [svc.serviceId]: { ...(prev[svc.serviceId] || {}), modBillingStatus: val },
 
-                                  }));
+                                    }));
 
-                                  void updateServicePrerequisite(project.id, svc.serviceId, { modBillingStatus: val }).then(() => {
+                                    void updateServicePrerequisite(project.id, svc.serviceId, { modBillingStatus: val }).then(() => {
 
-                                    toast.success("Modification billing status updated");
+                                      toast.success("Modification billing status updated");
 
-                                    onServicesRefreshed?.();
+                                      onServicesRefreshed?.();
 
-                                  });
+                                    });
 
-                                }}
-                              />
+                                  }}
+                                />
+                              ) : (
+                                renderBillingStatusBadge(localServiceStatus[svc.serviceId]?.modBillingStatus ?? wbsSvc.modBillingStatus)
+                              )}
 
                             </td>
 

@@ -54,6 +54,8 @@ import {
 } from "@/lib/onboarding-form-state";
 import { exportWbsWorkbook, type WbsExportInput } from "@/lib/wbs-excel-export";
 import { WbsExcelPreviewModal } from "@/modules/projects/components/wbs-excel-preview";
+import { BulkUploadModal } from "@/components/bulk-upload-modal";
+import type { WbsBulkValidationResult } from "@/lib/api/bulk-upload";
 import { SearchableSelect } from "@/components/creatable-catalog-select";
 import { useSalesManagers } from "@/lib/sales-managers";
 import {
@@ -1382,17 +1384,21 @@ export function ProjectOnboardingPage() {
       const sName = r.name ? ` (${r.name})` : "";
       if (!r.taskId.trim()) return `Row ${n}${sName}: Service ID is required`;
       if (!r.name.trim()) return `Row ${n}: Service Name is required`;
+      const requireResourceLevel = isResourceContract(contractType);
       if (r.qty <= 1) {
-        if (!r.resourceLevel) return `Row ${n}${sName}: Resource Level is required`;
-      } else if (distTotal(r.resourceDist || EMPTY_DIST()) !== Number(r.qty)) {
+        if (requireResourceLevel && !r.resourceLevel) return `Row ${n}${sName}: Resource Level is required`;
+      } else {
         const assigned = distTotal(r.resourceDist || EMPTY_DIST());
-        return `Row ${n}${sName}: Resource Level distribution must equal Qty (${assigned}/${r.qty})`;
+        if ((requireResourceLevel || assigned > 0) && assigned !== Number(r.qty)) {
+          return `Row ${n}${sName}: Resource Level distribution must equal Qty (${assigned}/${r.qty})`;
+        }
       }
       if (!r.frequency) return `Row ${n}${sName}: Frequency is required`;
       if (!r.location) return `Row ${n}${sName}: Delivery Model is required`;
       if (r.location === "Onsite" && !r.locationText.trim())
         return `Row ${n}${sName}: Delivery Site is required for Onsite`;
-      if (!r.serviceModel) return `Row ${n}${sName}: Service Model is required`;
+      if (projectType === "Short term (Ad-hoc)" && !isResourceDept(r.dept, contractType) && !r.serviceModel)
+        return `Row ${n}${sName}: Service Model is required`;
       if (!r.deliveryFormat.trim()) return `Row ${n}${sName}: Final Delivery Format is required`;
       if (!r.tools.trim()) return `Row ${n}${sName}: Tools is required`;
       if (!r.startDate) return `Row ${n}${sName}: WBS Start Date is required`;
@@ -3244,19 +3250,98 @@ export function ProjectOnboardingPage() {
 
         {/* ── Section A ── */}
         <Card title="Section A: PMO Team Details">
-          <button
-            onClick={openPicker}
-            disabled={!contractType}
-            title={!contractType ? "Please select a Contract Type first" : ""}
-            style={{
-              ...btnStyle(contractType ? "primary" : "secondary"),
-              marginBottom: 12,
-              cursor: contractType ? "pointer" : "not-allowed",
-              opacity: contractType ? 1 : 0.6,
-            }}
-          >
-            + Add Services
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12, flexWrap: "wrap" }}>
+            <button
+              onClick={openPicker}
+              disabled={!contractType}
+              title={!contractType ? "Please select a Contract Type first" : ""}
+              style={{
+                ...btnStyle(contractType ? "primary" : "secondary"),
+                cursor: contractType ? "pointer" : "not-allowed",
+                opacity: contractType ? 1 : 0.6,
+              }}
+            >
+              + Add Services
+            </button>
+            <BulkUploadModal<WbsBulkValidationResult>
+              triggerLabel="Bulk Upload Services"
+              title="Bulk Upload WBS Services (Section A)"
+              description="Import Section A services from the standard Excel template. Rows are validated strictly before populating Section A."
+              samplePath={`/api/v1/projects/wbs/bulk/sample?contractType=${encodeURIComponent(contractType || "")}&projectType=${encodeURIComponent(projectType || "")}`}
+              sampleFileName="wbs-services-bulk-upload-sample.xlsx"
+              uploadPath={`/api/v1/projects/wbs/bulk/validate?contractType=${encodeURIComponent(contractType || "")}&projectType=${encodeURIComponent(projectType || "")}`}
+              itemNoun="service"
+              disabled={!contractType}
+              disabledTitle="Please select a Contract Type first"
+              extractSummary={(res) => res.summary}
+              onImported={(res) => {
+                const matchedSelections: Array<{ dept: string; id: string }> = [];
+                setServiceRows((prev) => {
+                  const next = [...prev];
+                  let seq = 1;
+                  const taken = new Set(next.map((r) => r.taskId));
+                  for (const item of res.services) {
+                    let tId = item.taskId?.trim();
+                    if (!tId) {
+                      while (taken.has(`WBS-${String(seq).padStart(2, "0")}`)) seq++;
+                      tId = `WBS-${String(seq).padStart(2, "0")}`;
+                    }
+                    taken.add(tId);
+                    const catalogSvc = (dynamicDeptServices[item.department] || []).find(
+                      (s) =>
+                        (item.serviceCatalogId && s.catalogId === item.serviceCatalogId) ||
+                        s.name.toLowerCase() === item.serviceName.toLowerCase(),
+                    );
+                    const resolvedRowId =
+                      catalogSvc?.id ||
+                      `bulk-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+                    if (catalogSvc?.id) {
+                      matchedSelections.push({ dept: item.department, id: catalogSvc.id });
+                    }
+                    next.push({
+                      rowId: resolvedRowId,
+                      catalogId: item.serviceCatalogId ?? undefined,
+                      serviceAbbreviation: item.serviceAbbreviation ?? undefined,
+                      taskId: tId,
+                      dept: item.department,
+                      subDept: item.subDepartment,
+                      name: item.serviceName,
+                      qty: item.qty,
+                      description: item.description ?? "",
+                      resourceLevel: item.resourceLevel,
+                      resourceDist: parseDist(item.resourceLevel, item.qty),
+                      frequency: item.frequency,
+                      location: item.deliveryModel,
+                      locationText: item.deliverySite ?? "",
+                      serviceModel: item.serviceModel,
+                      deliveryModel: "Remote",
+                      billingModel: "",
+                      deliveryFormat: item.finalDeliveryFormat,
+                      tools: item.tools,
+                      startDate: item.startDate,
+                      endDate: item.endDate,
+                      durationDays: item.durationDays,
+                      durationHrs: item.durationHours,
+                      totalDays: item.totalDays,
+                      totalHrs: item.totalHours,
+                      unitPrice: item.unitPrice,
+                      total: item.total,
+                    });
+                  }
+                  return next;
+                });
+                if (matchedSelections.length > 0) {
+                  setSelectedServices((prev) => {
+                    const next = { ...prev };
+                    for (const m of matchedSelections) {
+                      next[m.dept] = { ...(next[m.dept] || {}), [m.id]: true };
+                    }
+                    return next;
+                  });
+                }
+              }}
+            />
+          </div>
 
           {/* Service tags */}
           {serviceRows.length > 0 && (
@@ -3308,12 +3393,33 @@ export function ProjectOnboardingPage() {
                   <th style={{ ...thStyle, minWidth: 200 }}>Service Name</th>
                   <th style={{ ...thStyle, minWidth: 180 }}>Description</th>
                   <th style={{ ...thStyle, minWidth: 60 }}>Qty</th>
-                  <th style={{ ...thStyle, minWidth: 160 }}>Resource Level</th>
-                  <th style={{ ...thStyle, minWidth: 120 }}>Frequency</th>
-                  <th style={{ ...thStyle, minWidth: 160 }}>Service Model</th>
-                  <th style={{ ...thStyle, minWidth: 110 }}>Delivery Model</th>
-                  <th style={{ ...thStyle, minWidth: 140 }}>Delivery Site</th>
-                  <th style={{ ...thStyle, minWidth: 140 }}>Final Delivery Format</th>
+                  <th style={{ ...thStyle, minWidth: 160 }}>
+                    Resource Level{" "}
+                    {isResourceContract(contractType) && (
+                      <span style={{ color: "#ef4444" }}>*</span>
+                    )}
+                  </th>
+                  <th style={{ ...thStyle, minWidth: 120 }}>
+                    Frequency <span style={{ color: "#ef4444" }}>*</span>
+                  </th>
+                  <th style={{ ...thStyle, minWidth: 160 }}>
+                    Service Model{" "}
+                    {projectType === "Short term (Ad-hoc)" && !isResourceContract(contractType) && (
+                      <span style={{ color: "#ef4444" }}>*</span>
+                    )}
+                  </th>
+                  <th style={{ ...thStyle, minWidth: 110 }}>
+                    Delivery Model <span style={{ color: "#ef4444" }}>*</span>
+                  </th>
+                  <th style={{ ...thStyle, minWidth: 140 }}>
+                    Delivery Site{" "}
+                    {serviceRows.some((r) => r.location === "Onsite") && (
+                      <span style={{ color: "#ef4444" }}>*</span>
+                    )}
+                  </th>
+                  <th style={{ ...thStyle, minWidth: 140 }}>
+                    Final Delivery Format <span style={{ color: "#ef4444" }}>*</span>
+                  </th>
                   <th style={{ ...thStyle, minWidth: 160 }}>Tools</th>
                   <th style={{ ...thStyle, minWidth: 140 }}>WBS Start Date</th>
                   <th style={{ ...thStyle, minWidth: 140 }}>WBS End Date</th>
@@ -3438,6 +3544,7 @@ export function ProjectOnboardingPage() {
                           qty={Number(r.qty) || 1}
                           resourceLevel={r.resourceLevel}
                           resourceDist={r.resourceDist || EMPTY_DIST()}
+                          required={isResourceContract(contractType)}
                           onChange={(level, dist) => {
                             setServiceRows((prev) =>
                               prev.map((row) =>
@@ -3493,6 +3600,7 @@ export function ProjectOnboardingPage() {
                             onChange={(value) => updateRow(r.rowId, "serviceModel", value)}
                             placeholder="— Select —"
                             options={["Initial Test", "Initial + 1 Re-test", "Initial + 2 Re-test", "Initial + 3 Re-test"]}
+                            clearable={projectType !== "Short term (Ad-hoc)"}
                             className="min-w-[160px]"
                           />
                         )}
@@ -4414,7 +4522,7 @@ export function ProjectOnboardingPage() {
                   ...(isCreatingWbs ? { opacity: 0.7, cursor: "not-allowed" } : {}),
                 }}
               >
-                {isCreatingWbs ? "Creating WBS…" : "OK — Create WBS"}
+                {isCreatingWbs ? "Creating WBS…" : "Yes"}
               </button>
             </div>
           </div>
@@ -4915,11 +5023,13 @@ function ResourceLevelCell({
   qty,
   resourceLevel,
   resourceDist,
+  required = true,
   onChange,
 }: {
   qty: number;
   resourceLevel: string;
   resourceDist: ResourceDist;
+  required?: boolean;
   onChange: (level: string, dist: ResourceDist) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -4931,7 +5041,11 @@ function ResourceLevelCell({
   const assigned = distTotal(draft);
   const complete = assigned === qty;
   const committedAssigned = distTotal(resourceDist);
-  const invalid = qty <= 1 ? !resourceLevel : committedAssigned !== qty;
+  const invalid = required
+    ? qty <= 1
+      ? !resourceLevel
+      : committedAssigned !== qty
+    : qty > 1 && committedAssigned > 0 && committedAssigned !== qty;
   const label =
     qty <= 1
       ? resourceLevel || "— Select —"

@@ -15,7 +15,8 @@ internal sealed record EmployeeIdentity(
     string? AltPhone,
     string? Pan,
     string? Aadhaar,
-    string? PfUan);
+    string? PfUan,
+    string? EmergencyContact = null);
 
 internal sealed class EmployeeIdentitySnapshot
 {
@@ -60,6 +61,13 @@ internal sealed class EmployeeIdentitySnapshot
             && identity.Phone == identity.AltPhone)
         {
             conflicts.Add("Alternate phone should be different from mobile number.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(identity.Phone)
+            && !string.IsNullOrWhiteSpace(identity.EmergencyContact)
+            && identity.Phone == identity.EmergencyContact)
+        {
+            conflicts.Add("Phone (Personal) and Emergency Contact Number should be different.");
         }
 
         if (!string.IsNullOrWhiteSpace(identity.EmployeeCode) && _codes.Contains(identity.EmployeeCode.Trim()))
@@ -146,7 +154,8 @@ internal static class EmployeeIdentityGuard
         PhoneRules.NullIfEmpty(request.AltPhone),
         NormalizePan(request.Pan),
         NormalizeAadhaar(request.Aadhaar),
-        NormalizeUan(request.PfUan));
+        NormalizeUan(request.PfUan),
+        PhoneRules.NullIfEmpty(request.EmergencyContact));
 
     public static EmployeeIdentity FromEntity(Employee entity) => new(
         entity.EmployeeCode,
@@ -156,7 +165,8 @@ internal static class EmployeeIdentityGuard
         PhoneRules.NullIfEmpty(entity.AltPhone),
         NormalizePan(entity.Pan),
         NormalizeAadhaar(entity.Aadhaar),
-        NormalizeUan(entity.PfUan));
+        NormalizeUan(entity.PfUan),
+        PhoneRules.NullIfEmpty(entity.EmergencyContact));
 
     public static async Task<EmployeeIdentitySnapshot> LoadSnapshotAsync(
         AppDbContext db,

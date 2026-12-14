@@ -172,6 +172,25 @@ public sealed record MetaOptionDto(
     Guid? JobRoleId = null,
     string? JobRoleName = null);
 
+public sealed record ReportingHierarchyRuleDto(
+    Guid Id,
+    string RoleKey,
+    string MatchType,
+    string DisplayName,
+    int TierRank,
+    IReadOnlyList<string> AllowedManagerRoles,
+    string Scope,
+    bool RequiresReportingManager,
+    int SortOrder);
+
+public sealed record ReportingManagerEligibilityDto(
+    bool RequiresReportingManager,
+    string TargetRoleKey,
+    string TargetRoleDisplay,
+    IReadOnlyList<string> AllowedManagerRoles,
+    IReadOnlyList<MetaOptionDto> Managers,
+    string? EmptyReason = null);
+
 public sealed record CreateCatalogItemRequest(string Name, Guid? ParentId = null, Guid? DefaultRoleId = null);
 
 public sealed record CreateEmployeeRequest(
@@ -340,7 +359,8 @@ public sealed record UpdateEmployeeRequest(
     DateOnly? BondExpiryDate = null,
     Guid? EmployeeStatusId = null,
     /// <summary>True gives this person a login. False removes login access and keeps the directory record. Omitted leaves the current choice.</summary>
-    bool? CreateLogin = null);
+    bool? CreateLogin = null,
+    bool? ClearReportingManager = null);
 
 public sealed record SetEmployeeLoginAccessRequest(
     IReadOnlyList<string> EmployeeIds,
@@ -350,7 +370,12 @@ public sealed record SetEmployeeLoginAccessResult(
     int Updated,
     IReadOnlyList<string> NotFound);
 
-public sealed record EmployeeBulkRowError(int Row, string? EmployeeCode, string Message);
+public sealed record EmployeeBulkRowError(
+    int Row,
+    string? EmployeeCode,
+    string Message,
+    string? RecordLabel = null,
+    string? Field = null);
 
 public sealed class EmployeeBulkUploadRequest
 {
@@ -360,7 +385,9 @@ public sealed class EmployeeBulkUploadRequest
 public sealed record EmployeeBulkUploadResult(
     int Created,
     int Failed,
-    IReadOnlyList<EmployeeBulkRowError> Errors);
+    IReadOnlyList<EmployeeBulkRowError> Errors,
+    string? ErrorReportBase64 = null,
+    string? ErrorReportFileName = null);
 
 public sealed record OffboardEmployeeRequest(
     DateOnly? ResignationDate,

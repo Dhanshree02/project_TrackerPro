@@ -34,7 +34,7 @@ import {
   fetchEmailDomainOptions,
   fetchJobRoleOptions,
   fetchEmployeeStatusOptions,
-  fetchReportingManagerOptions,
+  fetchReportingManagerEligibility,
   fetchWorkLocationOptions,
   fetchCertificationOptions,
   fetchGraduationDegreeOptions,
@@ -47,6 +47,7 @@ import { fetchAddressCities, fetchScreenOptions, screenOptionNames } from "@/lib
 import {
   EMPTY_ONBOARD,
   buildEmployeeUniquenessIndex,
+  filterDesignationOptionsForDepartment,
   mergeEmployeeUniquenessIndices,
   validateOnboardField,
   validateOnboardForm,
@@ -270,54 +271,20 @@ function CertificationMultiSelect({
 }) {
   const selectedList = useMemo(() => csvToList(value), [value]);
 
-  const addCert = (certName: string) => {
-    if (!certName) return;
-    if (selectedList.some((c) => c.toLowerCase() === certName.toLowerCase())) return;
-    const nextList = [...selectedList, certName];
-    onChange(nextList.join(", "));
-  };
-
-  const removeCert = (certName: string) => {
-    const nextList = selectedList.filter((c) => c.toLowerCase() !== certName.toLowerCase());
-    onChange(nextList.join(", "));
-  };
-
-  const searchableCertOptions = useMemo(() => {
-    return certOptions
-      .filter((opt) => !selectedList.some((s) => s.toLowerCase() === opt.name.toLowerCase()))
-      .map((opt) => ({ value: opt.name, label: opt.name }));
-  }, [certOptions, selectedList]);
+  const options = useMemo(
+    () => certOptions.map((opt) => ({ value: opt.name, label: opt.name })),
+    [certOptions],
+  );
 
   return (
-    <div className="space-y-2">
-      <span className={FORM_LABEL_CLS}>{label}</span>
-      <SearchableSelect
-        options={searchableCertOptions}
-        value=""
-        placeholder="Search certification (e.g. CEH, OSCP, CISSP, ISO 27001)…"
-        onChange={(certName) => addCert(certName)}
-      />
-      {selectedList.length > 0 && (
-        <div className="flex flex-wrap gap-1.5 p-2.5 rounded-lg border border-border bg-muted/30">
-          {selectedList.map((cert) => (
-            <span
-              key={cert}
-              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-primary/10 text-primary border border-primary/20 shadow-2xs"
-            >
-              {cert}
-              <button
-                type="button"
-                onClick={() => removeCert(cert)}
-                className="hover:text-destructive text-primary/70 transition-colors ml-0.5"
-                title="Remove certification"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </span>
-          ))}
-        </div>
-      )}
-    </div>
+    <SearchableSelect
+      label={label}
+      multiple
+      options={options}
+      values={selectedList}
+      placeholder="Search certification (e.g. CEH, OSCP, CISSP, ISO 27001)…"
+      onMultiChange={(nextList) => onChange(nextList.join(", "))}
+    />
   );
 }
 
@@ -361,6 +328,19 @@ export function EmployeeFormModal({
   const [emailDomainOptions, setEmailDomainOptions] = useState<ApiMetaOption[]>([]);
   const [managerOptions, setManagerOptions] = useState<ApiMetaOption[]>([]);
   const [buOptions, setBuOptions] = useState<ApiMetaOption[]>([]);
+  const [managerEligibility, setManagerEligibility] = useState<{
+    loading: boolean;
+    requiresReportingManager: boolean;
+    targetRoleDisplay: string;
+    allowedManagerRoles: string[];
+    emptyReason: string | null;
+  }>({
+    loading: false,
+    requiresReportingManager: true,
+    targetRoleDisplay: "",
+    allowedManagerRoles: [],
+    emptyReason: null,
+  });
   const [workLocOptions, setWorkLocOptions] = useState<ApiMetaOption[]>([]);
   const [gradDegreeOptions, setGradDegreeOptions] = useState<ApiMetaOption[]>([]);
   const [postGradDegreeOptions, setPostGradDegreeOptions] = useState<ApiMetaOption[]>([]);
@@ -393,14 +373,38 @@ export function EmployeeFormModal({
     [propUniquenessIndex, uniquenessIndex],
   );
 
+  const selectedDepartmentName = useMemo(
+    () => deptOptions.find((d) => d.id === form.departmentId)?.name.trim().toLowerCase() ?? "",
+    [deptOptions, form.departmentId],
+  );
+  const isCoreDepartmentSelected = selectedDepartmentName === "core";
+
   const validationOptions = useMemo((): ValidationOptions => {
     return {
       isEdit: mode === "edit",
       uniqueness: effectiveUniqueness,
       excludeEmployeeCode:
         mode === "edit" && initialEmployee ? initialEmployee.id : undefined,
+      requiresReportingManager: !isCoreDepartmentSelected && managerEligibility.requiresReportingManager,
+      eligibleManagerIds:
+        !isCoreDepartmentSelected &&
+        form.departmentId &&
+        form.designationId &&
+        !managerEligibility.loading
+          ? managerOptions.map((m) => m.id)
+          : undefined,
     };
-  }, [mode, initialEmployee, effectiveUniqueness]);
+  }, [
+    mode,
+    initialEmployee,
+    effectiveUniqueness,
+    isCoreDepartmentSelected,
+    managerEligibility.requiresReportingManager,
+    managerEligibility.loading,
+    managerOptions,
+    form.departmentId,
+    form.designationId,
+  ]);
 
   const validationOptionsRef = useRef(validationOptions);
   validationOptionsRef.current = validationOptions;
@@ -608,30 +612,6 @@ export function EmployeeFormModal({
       .then((roles) => setRbacRoleOptions(roles ?? []))
       .catch(() => {});
 
-    const excludeManagerSelfCode =
-      mode === "edit" && initialEmployee ? initialEmployee.id : undefined;
-    void fetchReportingManagerOptions(excludeManagerSelfCode)
-      .then((mgrs) => {
-        const list = mgrs ?? [];
-        setManagerOptions(list);
-        if (mode === "edit" && initialEmployee) {
-          const rmName = initialEmployee.reportingManager?.trim().toLowerCase();
-          const matched = list.find(
-            (m) =>
-              (initialEmployee.reportingManagerId &&
-                (m.id === initialEmployee.reportingManagerId ||
-                  m.parentId === initialEmployee.reportingManagerId)) ||
-              (rmName &&
-                (m.name.toLowerCase() === rmName ||
-                  m.name.toLowerCase().startsWith(`${rmName} (`))),
-          );
-          if (matched) {
-            setForm((prev) => ({ ...prev, reportingManagerId: matched.id }));
-          }
-        }
-      })
-      .catch(() => toast.error("Could not load reporting managers"));
-
     void fetchScreenOptions()
       .then((rows) => {
         const worker = screenOptionNames(rows, "WorkerType");
@@ -721,6 +701,101 @@ export function EmployeeFormModal({
       .catch(() => setDesigOptions([]));
   }, [open, form.departmentId]);
 
+  // Dynamic reporting managers filtered by Department → Designation → Sub-Department → Reporting Hierarchy
+  useEffect(() => {
+    if (!open || !form.departmentId || !form.designationId) {
+      setManagerOptions([]);
+      setManagerEligibility({
+        loading: false,
+        requiresReportingManager: true,
+        targetRoleDisplay: "",
+        allowedManagerRoles: [],
+        emptyReason: null,
+      });
+      return;
+    }
+
+    let cancelled = false;
+    setManagerEligibility((prev) => ({ ...prev, loading: true }));
+
+    const excludeManagerSelfCode =
+      mode === "edit" && initialEmployee ? initialEmployee.id : undefined;
+
+    void fetchReportingManagerEligibility({
+      departmentId: form.departmentId,
+      designationId: form.designationId,
+      subDepartment: form.subDepartment || undefined,
+      excludeEmployeeCode: excludeManagerSelfCode,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        const list = res.managers ?? [];
+        setManagerOptions(list);
+        setManagerEligibility({
+          loading: false,
+          requiresReportingManager: res.requiresReportingManager,
+          targetRoleDisplay: res.targetRoleDisplay ?? "",
+          allowedManagerRoles: res.allowedManagerRoles ?? [],
+          emptyReason: res.emptyReason ?? null,
+        });
+
+        setForm((prev) => {
+          const curId = prev.reportingManagerId?.trim();
+          if (!curId) return prev;
+          if (!res.requiresReportingManager) {
+            const cleared = { ...prev, reportingManagerId: "" };
+            formRef.current = cleared;
+            return cleared;
+          }
+          const rmName =
+            mode === "edit" && initialEmployee
+              ? initialEmployee.reportingManager?.trim().toLowerCase()
+              : undefined;
+          const matched = list.find(
+            (m) =>
+              m.id === curId ||
+              (m.parentId && m.parentId === curId) ||
+              (rmName &&
+                (m.name.toLowerCase() === rmName ||
+                  m.name.toLowerCase().startsWith(`${rmName} (`))),
+          );
+          if (matched) {
+            if (matched.id === curId) return prev;
+            const next = { ...prev, reportingManagerId: matched.id };
+            formRef.current = next;
+            return next;
+          }
+          const cleared = { ...prev, reportingManagerId: "" };
+          formRef.current = cleared;
+          return cleared;
+        });
+
+        if (!res.requiresReportingManager) {
+          setErrors((prev) => {
+            if (!prev.reportingManagerId) return prev;
+            const next = { ...prev };
+            delete next.reportingManagerId;
+            return next;
+          });
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setManagerOptions([]);
+        setManagerEligibility({
+          loading: false,
+          requiresReportingManager: true,
+          targetRoleDisplay: "",
+          allowedManagerRoles: [],
+          emptyReason: "Could not load eligible reporting managers.",
+        });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, form.departmentId, form.designationId, form.subDepartment, mode, initialEmployee]);
+
   // Dynamic roles and subdepartment when designation changes
   useEffect(() => {
     if (!open || !form.designationId) {
@@ -807,6 +882,17 @@ export function EmployeeFormModal({
       .filter(Boolean);
   }, [desigOptions, form.designationId]);
 
+  const hideReportingManagerField =
+    isCoreDepartmentSelected ||
+    (Boolean(form.departmentId && form.designationId) &&
+      !managerEligibility.loading &&
+      !managerEligibility.requiresReportingManager);
+
+  const visibleDesigOptions = useMemo(() => {
+    const selectedDept = deptOptions.find((d) => d.id === form.departmentId);
+    return filterDesignationOptionsForDepartment(desigOptions, selectedDept?.name);
+  }, [desigOptions, deptOptions, form.departmentId]);
+
   const bondExpiryDisplay = useMemo(
     () => formatBondExpiryDisplay(form.joiningDate, form.bondDelivered, form.bondDurationMonths),
     [form.joiningDate, form.bondDelivered, form.bondDurationMonths],
@@ -843,6 +929,7 @@ export function EmployeeFormModal({
       updatedForm.subDepartment = "";
       updatedForm.jobRoleId = "";
       updatedForm.role = "";
+      updatedForm.reportingManagerId = "";
     }
     if (field === "designationId") {
       updatedForm.jobRoleId = "";
@@ -900,6 +987,23 @@ export function EmployeeFormModal({
       );
       if (message) nextErrors[field] = message;
       else delete nextErrors[field];
+
+      if (field === "departmentId") {
+        delete nextErrors.reportingManagerId;
+      }
+
+      if (field === "phone" || field === "emergencyContact") {
+        if ((updatedForm.emergencyContact || "").trim() || prev.emergencyContact) {
+          const ecMsg = validateOnboardField(
+            "emergencyContact",
+            updatedForm,
+            excludeCodes,
+            validationOptionsRef.current,
+          );
+          if (ecMsg) nextErrors.emergencyContact = ecMsg;
+          else delete nextErrors.emergencyContact;
+        }
+      }
 
       if (field === "gradYear" || field === "gradDegree") {
         const gradDegMsg = validateOnboardField("gradDegree", updatedForm, excludeCodes, validationOptions);
@@ -988,6 +1092,16 @@ export function EmployeeFormModal({
       const nextErrors = { ...prev };
       if (message) nextErrors[field] = message;
       else delete nextErrors[field];
+      if (field === "phone" && ((currentForm.emergencyContact || "").trim() || prev.emergencyContact)) {
+        const ecMsg = validateOnboardField(
+          "emergencyContact",
+          currentForm,
+          excludeCodes,
+          validationOptionsRef.current,
+        );
+        if (ecMsg) nextErrors.emergencyContact = ecMsg;
+        else delete nextErrors.emergencyContact;
+      }
       return nextErrors;
     });
   };
@@ -1138,6 +1252,7 @@ export function EmployeeFormModal({
         // as well, so an On Floor Role name is never sent here in its place.
         role: form.role || null,
         reportingManagerId: resolvedReportingManagerId,
+        clearReportingManager: mode === "edit" && !resolvedReportingManagerId ? true : undefined,
         businessUnit: resolvedBusinessUnit,
         workLocation: resolvedWorkLocation,
         category: resolvedCategory,
@@ -1261,6 +1376,31 @@ export function EmployeeFormModal({
                 onBlur={() => blurField("lastName")}
                 error={errors.lastName}
               />
+              <FormField
+                label="Phone (Personal)"
+                name="phone"
+                required
+                inputMode="numeric"
+                maxLength={FIELD_MAX.phone}
+                placeholder="10-digit number"
+                prefix="+91"
+                value={form.phone}
+                onChange={(v) => setField("phone", v)}
+                onBlur={() => blurField("phone")}
+                error={errors.phone}
+              />
+              <FormField
+                label="Alternate Contact Number"
+                name="altPhone"
+                inputMode="numeric"
+                maxLength={FIELD_MAX.phone}
+                placeholder="10-digit number"
+                prefix="+91"
+                value={form.altPhone}
+                onChange={(v) => setField("altPhone", v)}
+                onBlur={() => blurField("altPhone")}
+                error={errors.altPhone}
+              />
               <WorkEmailField
                 required
                 id="form-workEmail"
@@ -1335,35 +1475,10 @@ export function EmployeeFormModal({
                 }}
                 onPrefixBlur={() => blurField("workEmail")}
               />
-              <FormField
-                label="Phone (Personal)"
-                name="phone"
-                required
-                inputMode="numeric"
-                maxLength={FIELD_MAX.phone}
-                placeholder="10-digit number"
-                prefix="+91"
-                value={form.phone}
-                onChange={(v) => setField("phone", v)}
-                onBlur={() => blurField("phone")}
-                error={errors.phone}
-              />
-              <FormField
-                label="Alternate Contact Number"
-                name="altPhone"
-                inputMode="numeric"
-                maxLength={FIELD_MAX.phone}
-                placeholder="10-digit number"
-                prefix="+91"
-                value={form.altPhone}
-                onChange={(v) => setField("altPhone", v)}
-                onBlur={() => blurField("altPhone")}
-                error={errors.altPhone}
-              />
-              <div>
+              <div className="col-span-full">
                 <FormSelect
                   id="form-address"
-                  label="Current Address - City"
+                  label="Current address - Railway Station"
                   required
                   error={errors.address}
                   options={addressCityOptions}
@@ -1447,7 +1562,7 @@ export function EmployeeFormModal({
                 label="Designation"
                 required
                 error={errors.designationId}
-                options={desigOptions.map((o) => ({ value: o.id, label: o.name }))}
+                options={visibleDesigOptions.map((o) => ({ value: o.id, label: o.name }))}
                 value={form.designationId}
                 disabled={!form.departmentId}
                 disabledHint="Select a department first"
@@ -1458,11 +1573,11 @@ export function EmployeeFormModal({
                   setField("role", mappedRoleName ?? "");
                 }}
               />
-              <div className="flex flex-col gap-1.5">
-                <label className="text-xs font-medium text-foreground flex items-center justify-between">
+              <div className="block">
+                <span className={cn(FORM_LABEL_CLS, "flex items-center justify-between")}>
                   <span>Sub-Department</span>
-                  <span className="text-[10px] text-muted-foreground font-normal">Auto-mapped</span>
-                </label>
+                  <span className="text-[10px] font-normal text-muted-foreground">Auto-mapped</span>
+                </span>
                 <SearchableSelect
                   id="emp-field-sub-department"
                   placeholder="Select Sub-Department..."
@@ -1508,33 +1623,52 @@ export function EmployeeFormModal({
                   || (form.designationId ? "No on-floor role is mapped to this designation" : "Select a designation first")
                 }
               />
-              <div className="md:col-span-2 lg:col-span-2">
-                <FormSelect
-                  id="form-businessUnit"
-                  label="Business Unit"
-                  options={buOptions.map((o) => ({ value: o.id, label: o.name }))}
-                  value={buOptions.find((b) => b.name === form.businessUnit || b.id === form.businessUnit)?.id ?? form.businessUnit}
-                  placeholder="Select business unit"
-                  onChange={(id) => {
-                    const match = buOptions.find((b) => b.id === id);
-                    setField("businessUnit", match?.name ?? id);
-                  }}
-                />
-              </div>
               <FormSelect
-                id="form-reportingManagerId"
-                label="Reporting Manager"
-                required
-                error={errors.reportingManagerId}
-                options={managerOptions.map((o) => ({ value: o.id, label: o.name }))}
-                value={
-                  managerOptions.find(
-                    (m) => m.id === form.reportingManagerId || (m.parentId && m.parentId === form.reportingManagerId),
-                  )?.id ?? form.reportingManagerId
-                }
-                placeholder="Select reporting manager"
-                onChange={(id) => setField("reportingManagerId", id)}
+                id="form-businessUnit"
+                label="Business Unit"
+                options={buOptions.map((o) => ({ value: o.id, label: o.name }))}
+                value={buOptions.find((b) => b.name === form.businessUnit || b.id === form.businessUnit)?.id ?? form.businessUnit}
+                placeholder="Select business unit"
+                onChange={(id) => {
+                  const match = buOptions.find((b) => b.id === id);
+                  setField("businessUnit", match?.name ?? id);
+                }}
               />
+              {!hideReportingManagerField ? (
+                <div>
+                  <FormSelect
+                    id="form-reportingManagerId"
+                    label="Reporting Manager"
+                    required
+                    error={errors.reportingManagerId}
+                    options={managerOptions.map((o) => ({ value: o.id, label: o.name }))}
+                    value={
+                      managerOptions.find(
+                        (m) => m.id === form.reportingManagerId || (m.parentId && m.parentId === form.reportingManagerId),
+                      )?.id ?? form.reportingManagerId
+                    }
+                    disabled={!form.departmentId || !form.designationId}
+                    disabledHint="Select department and designation first"
+                    placeholder={
+                      managerEligibility.loading
+                        ? "Loading eligible managers…"
+                        : managerOptions.length === 0 && form.departmentId && form.designationId
+                          ? "No eligible reporting manager available"
+                          : "Select reporting manager"
+                    }
+                    onChange={(id) => setField("reportingManagerId", id)}
+                  />
+                  {form.departmentId &&
+                  form.designationId &&
+                  !managerEligibility.loading &&
+                  managerOptions.length === 0 ? (
+                    <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
+                      {managerEligibility.emptyReason ||
+                        "No eligible reporting manager exists for the selected Department, Designation, and Sub-Department."}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
               <FormSelect
                 id="form-workLocation"
                 label="Work Location"
@@ -1748,7 +1882,7 @@ export function EmployeeFormModal({
                   ...PASSING_YEAR_OPTIONS.filter((y) => {
                     if (!form.gradYear || form.gradYear === "NA") return true;
                     const gYear = parseInt(form.gradYear, 10);
-                    return isNaN(gYear) || parseInt(y, 10) >= gYear;
+                    return isNaN(gYear) || parseInt(y, 10) > gYear;
                   }).map((y) => ({ value: y, label: y })),
                 ]}
                 value={form.postGradDegree === "NA" ? "NA" : form.postGradYear}

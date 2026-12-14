@@ -8,6 +8,7 @@ using PMS.API.Infrastructure.Persistence.Seeding;
 using PMS.API.Modules.Resources.DTOs;
 using PMS.API.Modules.Resources.Models;
 using PMS.API.Modules.Resources.Validators;
+using PMS.API.Shared.BulkImport;
 using PMS.API.Shared.Exceptions;
 using PMS.API.Shared.Validation;
 
@@ -30,7 +31,7 @@ internal static class EmployeeBulkWorkbook
         "Work Email",                      // 4
         "Phone (Personal)",                // 5
         "Alternate Contact Number",        // 6
-        "Current Address - City",          // 7  (Dropdown: Mumbai Stations)
+        "Current address - Railway Station", // 7  (Dropdown: Mumbai Stations)
         "Emergency Contact Name",          // 8
         "Emergency Contact Number",        // 9
         "Relation with Emergency Contact", // 10 (Dropdown: Emergency Relations)
@@ -73,7 +74,7 @@ internal static class EmployeeBulkWorkbook
         "Last Name",
         "Work Email",
         "Phone (Personal)",
-        "Current Address - City",
+        "Current address - Railway Station",
         "Emergency Contact Name",
         "Emergency Contact Number",
         "Relation with Emergency Contact",
@@ -236,17 +237,22 @@ internal static class EmployeeBulkWorkbook
         if (departments.Count == 0)
             departments = ["Services - Testing", "Services - Consulting", "R&D", "PMO", "Core"];
 
-        var designationPairs = await (
+        var rawDesignationPairs = await (
             from designation in db.Designations
             where designation.DeletedAtUtc == null && designation.IsActive && designation.DepartmentId != null
             join department in db.Departments.Where(d => d.DeletedAtUtc == null && d.IsActive)
                 on designation.DepartmentId equals department.Id
             select new
             {
+                DepartmentId = department.Id,
                 Department = department.Name,
+                DesignationId = designation.Id,
                 Name = designation.Name,
                 SubDepartment = designation.SubDepartment,
             }).ToListAsync(ct);
+        var designationPairs = rawDesignationPairs
+            .Where(row => !IsCoreIntern(row.Department, row.Name))
+            .ToList();
         var orderedDesignations = designationPairs
             .OrderBy(row => row.Department, StringComparer.OrdinalIgnoreCase)
             .ThenBy(row => row.Name, StringComparer.OrdinalIgnoreCase)
@@ -305,13 +311,26 @@ internal static class EmployeeBulkWorkbook
         if (postGradDegrees.Count == 1)
             postGradDegrees = ["NA", "M.Tech", "ME", "M.Sc", "MCA", "M.Com", "MBA"];
 
-        var managerCodes = await db.Employees
-            .Where(e => e.DeletedAtUtc == null && !string.IsNullOrEmpty(e.EmployeeCode))
+        var managerRows = await db.Employees
+            .Where(e => e.DeletedAtUtc == null
+                && !string.IsNullOrEmpty(e.EmployeeCode)
+                && e.Status != "Resigned"
+                && e.Status != "Terminated"
+                && e.Status != "Absconded"
+                && (e.Designation == null || e.Designation.Name.ToLower() != "intern"))
             .OrderBy(e => e.EmployeeCode)
-            .Select(e => string.IsNullOrEmpty(e.FirstName)
-                ? e.EmployeeCode
-                : $"{e.EmployeeCode} - {e.FirstName} {e.LastName}".Trim())
+            .Select(e => new
+            {
+                e.EmployeeCode,
+                Label = string.IsNullOrEmpty(e.FirstName)
+                    ? e.EmployeeCode
+                    : (e.EmployeeCode + " - " + e.FirstName + " " + e.LastName).Trim(),
+            })
             .ToListAsync(ct);
+        var managerCodes = managerRows.Select(m => m.Label).ToList();
+        var managerLabelByCode = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var row in managerRows)
+            managerLabelByCode.TryAdd(row.EmployeeCode, row.Label);
         if (managerCodes.Count == 0)
             managerCodes = ["TK-0001 - Default Manager"];
 
@@ -363,6 +382,87 @@ internal static class EmployeeBulkWorkbook
             }
         }
 
+        var sampleOrg = (
+            Department: orderedDesignations[0].Department,
+            Designation: orderedDesignations[0].Name,
+            SubDepartment: SplitSubDepartments(orderedDesignations[0].SubDepartment).FirstOrDefault() ?? "",
+            ReportingManager: string.Equals(orderedDesignations[0].Department.Trim(), "Core", StringComparison.OrdinalIgnoreCase)
+                ? ""
+                : managerCodes.FirstOrDefault() ?? "TK-0001 - Default Manager");
+
+        var mgrEligibilityByKey = new List<(string Key, ReportingManagerEligibilityDto Eligibility)>();
+
+        if (designationPairs.Count > 0)
+        {
+            var hierarchyCtx = await ReportingHierarchyResolver.BuildBulkContextAsync(db, ct);
+            (string Department, string Designation, string SubDepartment, string ReportingManager)? firstNonCoreWithManager = null;
+            (string Department, string Designation, string SubDepartment, string ReportingManager)? firstNoManagerRequired = null;
+
+            foreach (var pair in designationPairs
+                .OrderBy(r => r.Department, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(r => r.Name, StringComparer.OrdinalIgnoreCase))
+            {
+                var subs = SplitSubDepartments(pair.SubDepartment);
+                if (subs.Count == 0)
+                {
+                    var eligibility = ReportingHierarchyResolver.EvaluateEligibility(
+                        hierarchyCtx, pair.DepartmentId, pair.DesignationId, null, null, null);
+                    mgrEligibilityByKey.Add(($"{pair.Department}||{pair.Name}||", eligibility));
+
+                    if (eligibility.RequiresReportingManager && eligibility.Managers.Count > 0 && firstNonCoreWithManager is null)
+                    {
+                        var code = eligibility.Managers[0].Code;
+                        var label = managerLabelByCode.TryGetValue(code, out var full) ? full : code;
+                        firstNonCoreWithManager = (pair.Department, pair.Name, "", label);
+                    }
+                    else if (!eligibility.RequiresReportingManager && firstNoManagerRequired is null)
+                    {
+                        firstNoManagerRequired = (pair.Department, pair.Name, "", "");
+                    }
+                }
+                else
+                {
+                    for (var sIdx = 0; sIdx < subs.Count; sIdx++)
+                    {
+                        var sub = subs[sIdx];
+                        var eligibility = ReportingHierarchyResolver.EvaluateEligibility(
+                            hierarchyCtx, pair.DepartmentId, pair.DesignationId, sub, null, null);
+                        mgrEligibilityByKey.Add(($"{pair.Department}||{pair.Name}||{sub}", eligibility));
+                        if (sIdx == 0)
+                        {
+                            // Fallback key when user leaves optional Sub-Department blank
+                            mgrEligibilityByKey.Add(($"{pair.Department}||{pair.Name}||", eligibility));
+
+                            if (eligibility.RequiresReportingManager && eligibility.Managers.Count > 0 && firstNonCoreWithManager is null)
+                            {
+                                var code = eligibility.Managers[0].Code;
+                                var label = managerLabelByCode.TryGetValue(code, out var full) ? full : code;
+                                firstNonCoreWithManager = (pair.Department, pair.Name, sub, label);
+                            }
+                            else if (!eligibility.RequiresReportingManager && firstNoManagerRequired is null)
+                            {
+                                firstNoManagerRequired = (pair.Department, pair.Name, sub, "");
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (firstNonCoreWithManager is not null)
+            {
+                sampleOrg = firstNonCoreWithManager.Value;
+                if (!string.IsNullOrEmpty(sampleOrg.ReportingManager)
+                    && !managerCodes.Contains(sampleOrg.ReportingManager, StringComparer.OrdinalIgnoreCase))
+                {
+                    managerCodes.Insert(0, sampleOrg.ReportingManager);
+                }
+            }
+            else if (firstNoManagerRequired is not null)
+            {
+                sampleOrg = firstNoManagerRequired.Value;
+            }
+        }
+
         // Example data row matching all 35 onboarding fields
         var example = new[]
         {
@@ -372,15 +472,15 @@ internal static class EmployeeBulkWorkbook
             "sample.employee@talakunchi.com",                         // 4. Work Email
             "9820099999",                                             // 5. Phone (Personal)
             "9820099998",                                             // 6. Alternate Contact Number
-            "Andheri (Western Line)",                                 // 7. Current Address - City
+            "Andheri (Western Line)",                                 // 7. Current address - Railway Station
             "Sanjay Employee",                                        // 8. Emergency Contact Name
             "9811099999",                                             // 9. Emergency Contact Number
             "Father",                                                 // 10. Relation with Emergency Contact
-            orderedDesignations[0].Department,                        // 11. Department
-            orderedDesignations[0].Name,                              // 12. Designation
-            SplitSubDepartments(orderedDesignations[0].SubDepartment).FirstOrDefault() ?? "", // 13. Sub-Department
+            sampleOrg.Department,                                     // 11. Department
+            sampleOrg.Designation,                                    // 12. Designation
+            sampleOrg.SubDepartment,                                  // 13. Sub-Department
             businessUnits.FirstOrDefault() ?? "Talakunchi Networks Private Limited", // 14. Business Unit
-            managerCodes.FirstOrDefault() ?? "TK-0001 - Default Manager", // 15. Reporting Manager Code
+            sampleOrg.ReportingManager,                               // 15. Reporting Manager Code
             workLocations.FirstOrDefault() ?? "Suvidha Square, Andheri",             // 16. Work Location
             "",                                                       // 17. Location (Onsite)
             DateTime.UtcNow.ToString("dd-MM-yyyy", CultureInfo.InvariantCulture),    // 18. Date of Joining
@@ -602,7 +702,7 @@ internal static class EmployeeBulkWorkbook
         }
 
         // 1. Personal Information dropdowns
-        SetListValidation(7, 1, countStations, "Current Address - City");
+        SetListValidation(7, 1, countStations, "Current address - Railway Station");
         SetListValidation(10, 2, countRelations, "Relation with Emergency Contact");
 
         // 2. Organization Assignment dropdowns
@@ -656,7 +756,103 @@ internal static class EmployeeBulkWorkbook
             subDepartmentValidation.InputMessage = "Choose the department and designation in this row first. The list then shows only that designation's sub-departments.";
         }
         SetListValidation(14, 6, countBusinessUnits, "Business Unit");
-        SetListValidation(15, 7, countManagers, "Reporting Manager Code");
+
+        // Cascading Reporting Manager Code per (Department, Designation, Sub-Department)
+        var mgrHelperUsed = false;
+        if (mgrEligibilityByKey.Count > 0)
+        {
+            var mgrColCursor = (lookups.LastColumnUsed()?.ColumnNumber() ?? 20) + 1;
+            var mgrSignatureToRange = new Dictionary<string, string>(StringComparer.Ordinal);
+            var mgrRangeByKey = new List<(string Key, string RangeName)>();
+            var mgrGroupIdx = 1;
+
+            foreach (var (key, eligibility) in mgrEligibilityByKey)
+            {
+                List<string> allowedLabels;
+                string signature;
+                string prefix;
+
+                if (!eligibility.RequiresReportingManager)
+                {
+                    allowedLabels = ["Not Required"];
+                    signature = "__NOT_REQUIRED__";
+                    prefix = "Mgr_NotReq";
+                }
+                else if (eligibility.Managers.Count > 0)
+                {
+                    allowedLabels = eligibility.Managers
+                        .Select(m => managerLabelByCode.TryGetValue(m.Code, out var lbl) ? lbl : m.Code)
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+                    signature = string.Join("\n", allowedLabels);
+                    prefix = $"Mgr_{mgrGroupIdx}";
+                }
+                else
+                {
+                    continue;
+                }
+
+                if (!mgrSignatureToRange.TryGetValue(signature, out var rangeName))
+                {
+                    rangeName = ExcelListName(prefix, "", usedRangeNames);
+                    mgrGroupIdx++;
+                    lookups.Cell(1, mgrColCursor).Value = rangeName;
+                    for (var r = 0; r < allowedLabels.Count; r++)
+                        lookups.Cell(r + 2, mgrColCursor).Value = allowedLabels[r];
+                    workbook.DefinedNames.Add(
+                        rangeName,
+                        lookups.Range(2, mgrColCursor, allowedLabels.Count + 1, mgrColCursor));
+                    lookups.Column(mgrColCursor).Hide();
+                    mgrColCursor++;
+                    mgrSignatureToRange[signature] = rangeName;
+                }
+
+                mgrRangeByKey.Add((key, rangeName));
+            }
+
+            if (mgrRangeByKey.Count > 0)
+            {
+                mgrHelperUsed = true;
+                var mgrMapKeyCol = mgrColCursor;
+                var mgrMapRangeCol = mgrColCursor + 1;
+                lookups.Cell(1, mgrMapKeyCol).Value = "OrgHierarchyKey";
+                lookups.Cell(1, mgrMapRangeCol).Value = "ReportingManagerRange";
+                for (var i = 0; i < mgrRangeByKey.Count; i++)
+                {
+                    lookups.Cell(i + 2, mgrMapKeyCol).Value = mgrRangeByKey[i].Key;
+                    lookups.Cell(i + 2, mgrMapRangeCol).Value = mgrRangeByKey[i].RangeName;
+                }
+                lookups.Column(mgrMapKeyCol).Hide();
+                lookups.Column(mgrMapRangeCol).Hide();
+
+                var managerHelperCol = Headers.Length + 5;
+                var mgrMapKeyLetter = lookups.Column(mgrMapKeyCol).ColumnLetter();
+                var mgrMapRangeLetter = lookups.Column(mgrMapRangeCol).ColumnLetter();
+                var mgrMapLastRow = mgrRangeByKey.Count + 1;
+                for (var row = 2; row <= MaxRows; row++)
+                {
+                    sheet.Cell(row, managerHelperCol).FormulaA1 =
+                        $"IF(OR(K{row}=\"\",L{row}=\"\"),\"\",IFERROR(VLOOKUP(K{row}&\"||\"&L{row}&\"||\"&M{row},Lookups!${mgrMapKeyLetter}$2:${mgrMapRangeLetter}${mgrMapLastRow},2,FALSE),\"\"))";
+                }
+
+                var mgrHelperLetter = sheet.Column(managerHelperCol).ColumnLetter();
+                var managerCells = sheet.Range(2, 15, MaxRows, 15);
+                var managerValidation = managerCells.CreateDataValidation();
+                managerValidation.List($"=INDIRECT({mgrHelperLetter}2)", true);
+                managerValidation.ErrorStyle = XLErrorStyle.Stop;
+                managerValidation.ErrorTitle = "Invalid Reporting Manager";
+                managerValidation.ErrorMessage = "Select an eligible reporting manager for this row's Department, Designation, and Sub-Department (or leave blank / 'Not Required' for Core).";
+                managerValidation.ShowErrorMessage = true;
+                managerValidation.ShowInputMessage = true;
+                managerValidation.InputTitle = "Reporting Manager Code";
+                managerValidation.InputMessage = "Only eligible active managers matching this row's hierarchy are listed. Leave blank or choose 'Not Required' for Core.";
+            }
+        }
+        if (!mgrHelperUsed)
+        {
+            SetListValidation(15, 7, countManagers, "Reporting Manager Code");
+        }
+
         SetListValidation(16, 8, countWorkLocations, "Work Location");
         SetListValidation(Headers.Length, loginAccessCol, countLoginAccess, "Login Access");
 
@@ -671,7 +867,74 @@ internal static class EmployeeBulkWorkbook
         SetListValidation(26, 14, countGradDegrees, "Graduation Degree Name");
         SetListValidation(27, 15, countGradYears, "Graduation - Passing Year");
         SetListValidation(28, 16, countPostGradDegrees, "Post Graduation Degree Name");
-        SetListValidation(29, 17, countPostGradYears, "Post Graduation - Passing Year");
+
+        // Cascading Post Graduation - Passing Year (NA + strictly greater than Graduation - Passing Year)
+        var pgBaseCol = (lookups.LastColumnUsed()?.ColumnNumber() ?? 20) + 1;
+        var pgAllRangeName = ExcelListName("PGY_", "All", usedRangeNames);
+        lookups.Cell(1, pgBaseCol).Value = pgAllRangeName;
+        for (var i = 0; i < postGradYears.Length; i++)
+            lookups.Cell(i + 2, pgBaseCol).Value = postGradYears[i];
+        workbook.DefinedNames.Add(
+            pgAllRangeName,
+            lookups.Range(2, pgBaseCol, postGradYears.Length + 1, pgBaseCol));
+        lookups.Column(pgBaseCol).Hide();
+
+        var pgColCursor = pgBaseCol + 1;
+        var pgRangeByYear = new List<(string GradYear, string RangeName)>();
+        foreach (var gradYearStr in gradYears)
+        {
+            if (!int.TryParse(gradYearStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out var gradYr))
+                continue;
+            var allowedYears = new[] { "NA" }
+                .Concat(gradYears.Where(y =>
+                    int.TryParse(y, NumberStyles.Integer, CultureInfo.InvariantCulture, out var py) && py > gradYr))
+                .ToArray();
+            var rangeName = ExcelListName("PGY_", gradYearStr, usedRangeNames);
+            lookups.Cell(1, pgColCursor).Value = rangeName;
+            for (var r = 0; r < allowedYears.Length; r++)
+                lookups.Cell(r + 2, pgColCursor).Value = allowedYears[r];
+            workbook.DefinedNames.Add(
+                rangeName,
+                lookups.Range(2, pgColCursor, allowedYears.Length + 1, pgColCursor));
+            lookups.Column(pgColCursor).Hide();
+            pgRangeByYear.Add((gradYearStr, rangeName));
+            pgColCursor++;
+        }
+
+        var pgMapKeyCol = pgColCursor;
+        var pgMapRangeCol = pgColCursor + 1;
+        lookups.Cell(1, pgMapKeyCol).Value = "GradYear";
+        lookups.Cell(1, pgMapRangeCol).Value = "PostGradYearRange";
+        for (var i = 0; i < pgRangeByYear.Count; i++)
+        {
+            lookups.Cell(i + 2, pgMapKeyCol).Value = pgRangeByYear[i].GradYear;
+            lookups.Cell(i + 2, pgMapRangeCol).Value = pgRangeByYear[i].RangeName;
+        }
+        lookups.Column(pgMapKeyCol).Hide();
+        lookups.Column(pgMapRangeCol).Hide();
+
+        var gradYearColLetter = sheet.Column(27).ColumnLetter();
+        var postGradHelperCol = Headers.Length + 4;
+        var pgMapKeyLetter = lookups.Column(pgMapKeyCol).ColumnLetter();
+        var pgMapRangeLetter = lookups.Column(pgMapRangeCol).ColumnLetter();
+        var pgMapLastRow = pgRangeByYear.Count + 1;
+        for (var row = 2; row <= MaxRows; row++)
+        {
+            sheet.Cell(row, postGradHelperCol).FormulaA1 =
+                $"IF(OR({gradYearColLetter}{row}=\"\",{gradYearColLetter}{row}=\"NA\"),\"{pgAllRangeName}\",IFERROR(VLOOKUP(TEXT({gradYearColLetter}{row},\"0\"),Lookups!${pgMapKeyLetter}$2:${pgMapRangeLetter}${pgMapLastRow},2,FALSE),\"{pgAllRangeName}\"))";
+        }
+        var pgHelperLetter = sheet.Column(postGradHelperCol).ColumnLetter();
+        var postGradYearCells = sheet.Range(2, 29, MaxRows, 29);
+        var postGradYearValidation = postGradYearCells.CreateDataValidation();
+        postGradYearValidation.List($"=INDIRECT({pgHelperLetter}2)", true);
+        postGradYearValidation.ErrorStyle = XLErrorStyle.Stop;
+        postGradYearValidation.ErrorTitle = "Invalid Post Graduation Year";
+        postGradYearValidation.ErrorMessage = "Post Graduation - Passing Year must be 'NA' or strictly later than Graduation - Passing Year.";
+        postGradYearValidation.ShowErrorMessage = true;
+        postGradYearValidation.ShowInputMessage = true;
+        postGradYearValidation.InputTitle = "Post Graduation - Passing Year";
+        postGradYearValidation.InputMessage = "Select 'NA' or a passing year strictly after Graduation - Passing Year.";
+
         SetListValidation(30, 18, countExpTypes, "Exp / Fresher");
         SetListValidation(32, 19, countExpMonths, "Prior Total Exp (Months)");
         SetListValidation(34, 19, countExpMonths, "Prior Relevant Exp (Months)");
@@ -682,6 +945,8 @@ internal static class EmployeeBulkWorkbook
         sheet.Column(Headers.Length + 1).Hide();
         sheet.Column(Headers.Length + 2).Hide();
         sheet.Column(Headers.Length + 3).Hide();
+        sheet.Column(Headers.Length + 4).Hide();
+        sheet.Column(Headers.Length + 5).Hide();
 
         // ── Sheet 3: Instructions ──
         var notes = workbook.Worksheets.Add("Instructions");
@@ -706,9 +971,9 @@ internal static class EmployeeBulkWorkbook
             "1. Header Row: Keep the header row exactly as provided on the Employees sheet. Columns highlighted in RED with an asterisk (*) are mandatory.",
             "2. File Format: Upload .xlsx files only. Other file formats are rejected.",
             "3. Form Sections: The template strictly reflects the 4 canonical sections of the Onboarding Form (Personal Info, Organization Assignment, Employment Info, Education & Experience).",
-            "4. Required Fields (19): TK ID, First Name, Last Name, Work Email, Phone (Personal), Current Address - City, Emergency Contact Name, Emergency Contact Number, Relation with Emergency Contact, Department, Designation, Reporting Manager Code, Work Location, Date of Joining, Employee Status, Worker Type, Bond Delivered, Exp / Fresher, Login Access.",
-            "5. Reporting Manager: Select from the dropdown ('TK-XXXX - Manager Name'). You can also provide just the Employee Code (e.g. TK-0001). Employee code is used as the primary identifier to prevent confusion between employees with identical or similar names.",
-            "6. Dropdown Validation: Every dropdown column is strictly restricted to allowed options. Select values directly from the dropdown menu in Excel. Designation only lists titles under the Department selected on that same row. Sub-Department only lists values mapped to that row's Department and Designation.",
+            "4. Required Fields (19): TK ID, First Name, Last Name, Work Email, Phone (Personal), Current address - Railway Station, Emergency Contact Name, Emergency Contact Number, Relation with Emergency Contact, Department, Designation, Reporting Manager Code (not applicable for Core department), Work Location, Date of Joining, Employee Status, Worker Type, Bond Delivered, Exp / Fresher, Login Access.",
+            "5. Reporting Manager: The dropdown automatically filters to eligible active senior-level reporting managers matching the row's Department, Designation, and Sub-Department hierarchy (excluding Interns and inactive staff). For Core department roles, leave Reporting Manager Code blank or select 'Not Required'.",
+            "6. Dropdown Validation: Every dropdown column is strictly restricted to allowed options. Designation only lists titles under the Department selected on that same row (Intern is excluded for Core). Sub-Department only lists values mapped to that row's Department and Designation. Reporting Manager Code cascades from Department, Designation, and Sub-Department. Post Graduation - Passing Year only lists 'NA' and years strictly later than Graduation - Passing Year.",
             "7. Dynamic Masters & Automatic Role Mapping: The Lookups sheet reflects live masters from the system. Department, Designation, and Sub-Department are written on the same row so each sub-department belongs to one designation. Roles (On Floor Role and RBAC Role) are automatically mapped based on Department & Designation according to company master hierarchy. Sub-Department is optional and auto-assigned if omitted.",
             "8. Date Format: Dates must be formatted as dd-mm-yyyy (e.g. 18-09-2026), the same way dates appear in the web app.",
             "9. Phone Numbers: Must be valid 10-digit mobile numbers without country code prefix.",
@@ -753,6 +1018,10 @@ internal static class EmployeeBulkWorkbook
     /// <summary>Excel named range for one department's designation list. Names cannot contain spaces.</summary>
     private static string DesignationRangeName(string department, HashSet<string> used) =>
         ExcelListName("Desig_", department, used);
+
+    internal static bool IsCoreIntern(string? departmentName, string? designationName) =>
+        string.Equals(departmentName?.Trim(), "Core", StringComparison.OrdinalIgnoreCase)
+        && string.Equals(designationName?.Trim(), "Intern", StringComparison.OrdinalIgnoreCase);
 
     private static List<string> SplitSubDepartments(string? raw)
     {
@@ -836,6 +1105,8 @@ internal sealed class EmployeeBulkImporter(AppDbContext db, EmployeeService empl
             var snapshot = await EmployeeIdentityGuard.LoadBulkSnapshotAsync(db, ct);
             var errors = new List<EmployeeBulkRowError>();
             var pending = new List<(int ExcelRow, string Code, CreateEmployeeRequest Request)>();
+            var rawHeaderMap = BulkExcelHelper.ReadHeaders(sheet);
+            var rawRows = new List<(int RowNumber, Dictionary<string, string> RawCells)>();
             var dataRows = 0;
 
             for (var excelRow = 2; excelRow <= lastRow; excelRow++)
@@ -847,7 +1118,7 @@ internal sealed class EmployeeBulkImporter(AppDbContext db, EmployeeService empl
                 if (dataRows > EmployeeBulkWorkbook.MaxRows)
                 {
                     errors.Add(new EmployeeBulkRowError(
-                        excelRow, null, $"Only the first {EmployeeBulkWorkbook.MaxRows} rows can be imported."));
+                        excelRow, null, $"Only the first {EmployeeBulkWorkbook.MaxRows} rows can be imported.", $"Row {excelRow}", "Row Limit"));
                     continue;
                 }
 
@@ -865,30 +1136,64 @@ internal sealed class EmployeeBulkImporter(AppDbContext db, EmployeeService empl
                     continue;
                 }
 
-                var rowErrors = new List<string>();
-                if (string.IsNullOrWhiteSpace(code)) rowErrors.Add("TK ID is required.");
-                else if (!EmployeeCodeRules.IsValid(code)) rowErrors.Add(EmployeeCodeRules.FormatMessage + ".");
-                if (string.IsNullOrWhiteSpace(firstName)) rowErrors.Add("First Name is required.");
-                if (string.IsNullOrWhiteSpace(lastName)) rowErrors.Add("Last Name is required.");
-                if (string.IsNullOrWhiteSpace(workEmail)) rowErrors.Add("Work Email is required.");
-                else if (!EmailRules.IsValid(workEmail)) rowErrors.Add("Work Email is not a valid email address.");
+                rawRows.Add((excelRow, BulkExcelHelper.ReadRowByHeaders(row, rawHeaderMap)));
+
+                var fullNameLabel = $"{firstName} {lastName}".Trim();
+                var recordLabel = !string.IsNullOrWhiteSpace(fullNameLabel)
+                    ? (!string.IsNullOrWhiteSpace(code) ? $"{fullNameLabel} ({code})" : fullNameLabel)
+                    : NullIfEmpty(code) ?? $"Row {excelRow}";
+
+                var rowFieldErrors = new List<(string? Field, string Message)>();
+                void AddErr(string? field, string msg) => rowFieldErrors.Add((field, msg));
+
+                if (string.IsNullOrWhiteSpace(code)) AddErr("TK ID", "TK ID is required.");
+                else if (!EmployeeCodeRules.IsValid(code)) AddErr("TK ID", EmployeeCodeRules.FormatMessage + ".");
+                if (string.IsNullOrWhiteSpace(firstName)) AddErr("First Name", "First Name is required.");
+                if (string.IsNullOrWhiteSpace(lastName)) AddErr("Last Name", "Last Name is required.");
+                if (string.IsNullOrWhiteSpace(workEmail)) AddErr("Work Email", "Work Email is required.");
+                else if (!EmailRules.IsValid(workEmail)) AddErr("Work Email", "Work Email is not a valid email address.");
 
                 var personalEmail = GetValue(values, "personalemail");
                 if (!string.IsNullOrWhiteSpace(personalEmail) && !EmailRules.IsValid(personalEmail))
-                    rowErrors.Add("Personal Email is not a valid email address.");
+                    AddErr("Personal Email", "Personal Email is not a valid email address.");
 
                 var phone = GetValue(values, "phone");
-                if (!string.IsNullOrWhiteSpace(phone) && !PhoneRules.IsValid(phone))
-                    rowErrors.Add("Phone must be a valid 10-digit Indian mobile number.");
+                if (string.IsNullOrWhiteSpace(phone))
+                    AddErr("Phone (Personal)", "Phone (Personal) is required.");
+                else if (!PhoneRules.IsValid(phone))
+                    AddErr("Phone (Personal)", "Phone must be a valid 10-digit Indian mobile number.");
 
                 var address = GetValue(values, "address");
                 if (string.IsNullOrWhiteSpace(address))
-                    rowErrors.Add("Current Address - City is required.");
+                    AddErr("Current address - Railway Station", "Current address - Railway Station is required.");
                 else if (!addressCities.Contains(address.Trim()))
-                    rowErrors.Add($"Current Address - City '{address.Trim()}' is not in the master list.");
+                    AddErr("Current address - Railway Station", $"Current address - Railway Station '{address.Trim()}' is not in the master list.");
                 var altPhone = GetValue(values, "altphone");
                 if (!string.IsNullOrWhiteSpace(altPhone) && !PhoneRules.IsValid(altPhone))
-                    rowErrors.Add("Alternate Phone must be a valid 10-digit Indian mobile number.");
+                    AddErr("Alternate Contact Number", "Alternate Phone must be a valid 10-digit Indian mobile number.");
+
+                var emergencyContactName = GetValue(values, "emergencycontactname");
+                if (string.IsNullOrWhiteSpace(emergencyContactName))
+                    AddErr("Emergency Contact Name", "Emergency Contact Name is required.");
+
+                var emergencyContact = GetValue(values, "emergencycontact");
+                if (string.IsNullOrWhiteSpace(emergencyContact))
+                    AddErr("Emergency Contact Number", "Emergency Contact Number is required.");
+                else if (!PhoneRules.IsValid(emergencyContact))
+                    AddErr("Emergency Contact Number", "Emergency Contact Number must be a valid 10-digit Indian mobile number.");
+                else if (PhoneRules.IsSame(phone, emergencyContact))
+                    AddErr("Emergency Contact Number", "Phone (Personal) and Emergency Contact Number should be different.");
+
+                var emergencyRelation = GetValue(values, "emergencycontactrelation");
+                if (string.IsNullOrWhiteSpace(emergencyRelation))
+                    AddErr("Relation with Emergency Contact", "Relation with Emergency Contact is required.");
+
+                ValidateEducationYears(
+                    NullIfEmpty(GetValue(values, "graddegree")),
+                    NullIfEmpty(GetValue(values, "gradyear")),
+                    NullIfEmpty(GetValue(values, "postgraddegree")),
+                    NullIfEmpty(GetValue(values, "postgradyear")),
+                    AddErr);
 
                 var identity = new EmployeeIdentity(
                     code,
@@ -900,22 +1205,44 @@ internal sealed class EmployeeBulkImporter(AppDbContext db, EmployeeService empl
                     null,
                     null);
 
-                rowErrors.AddRange(snapshot.BulkConflicts(identity));
+                foreach (var conflictMsg in snapshot.BulkConflicts(identity))
+                {
+                    var conflictField = conflictMsg.Contains("employee ID", StringComparison.OrdinalIgnoreCase)
+                        ? "TK ID"
+                        : conflictMsg.Contains("email", StringComparison.OrdinalIgnoreCase)
+                            ? "Work Email"
+                            : conflictMsg.Contains("phone", StringComparison.OrdinalIgnoreCase)
+                                ? "Phone (Personal)"
+                                : "Duplicate";
+                    AddErr(conflictField, conflictMsg);
+                }
 
                 Guid? departmentId = null;
                 var departmentName = GetValue(values, "department");
-                if (!string.IsNullOrWhiteSpace(departmentName))
+                if (string.IsNullOrWhiteSpace(departmentName))
+                {
+                    AddErr("Department", "Department is required.");
+                }
+                else
                 {
                     var dept = departments.FirstOrDefault(d =>
                         d.Name.Equals(departmentName, StringComparison.OrdinalIgnoreCase));
-                    if (dept is null) rowErrors.Add($"Department '{departmentName}' was not found.");
+                    if (dept is null) AddErr("Department", $"Department '{departmentName}' was not found.");
                     else departmentId = dept.Id;
                 }
 
                 Guid? designationId = null;
                 MstDesignation? matchedDesig = null;
                 var designationName = GetValue(values, "designation");
-                if (!string.IsNullOrWhiteSpace(designationName))
+                if (string.IsNullOrWhiteSpace(designationName))
+                {
+                    AddErr("Designation", "Designation is required.");
+                }
+                else if (EmployeeBulkWorkbook.IsCoreIntern(departmentName, designationName))
+                {
+                    AddErr("Designation", "Intern designation is not available under Core department.");
+                }
+                else
                 {
                     var matches = designations.Where(d =>
                         d.Name.Equals(designationName, StringComparison.OrdinalIgnoreCase));
@@ -923,9 +1250,9 @@ internal sealed class EmployeeBulkImporter(AppDbContext db, EmployeeService empl
                         ? matches.FirstOrDefault(d => d.DepartmentId == deptId)
                         : matches.FirstOrDefault();
                     if (matchedDesig is null && departmentId is not null && matches.Any())
-                        rowErrors.Add($"Designation '{designationName}' is not under department '{departmentName}'.");
+                        AddErr("Designation", $"Designation '{designationName}' is not under department '{departmentName}'.");
                     else if (matchedDesig is null)
-                        rowErrors.Add($"Designation '{designationName}' was not found.");
+                        AddErr("Designation", $"Designation '{designationName}' was not found.");
                     else designationId = matchedDesig.Id;
                 }
 
@@ -967,41 +1294,110 @@ internal sealed class EmployeeBulkImporter(AppDbContext db, EmployeeService empl
                             if (matchedSub is not null)
                                 subDepartmentVal = matchedSub;
                             else
-                                rowErrors.Add(
+                                AddErr("Sub-Department",
                                     $"Sub-Department '{subDepartmentVal.Trim()}' is not mapped to designation '{matchedDesig.Name}'.");
                         }
                     }
                 }
 
                 Guid? reportingManagerId = null;
+                var isCoreDepartment = string.Equals(departmentName?.Trim(), "Core", StringComparison.OrdinalIgnoreCase);
                 var managerCode = GetValue(values, "reportingmanagercode");
-                if (!string.IsNullOrWhiteSpace(managerCode))
+                var hasManagerSelection = !IsNoManagerPlaceholder(managerCode);
+                if (hasManagerSelection)
                 {
-                    var managerCodePart = managerCode.Contains(" - ")
-                        ? managerCode.Split(" - ")[0].Trim()
-                        : managerCode.Trim();
+                    if (isCoreDepartment)
+                    {
+                        AddErr("Reporting Manager Code", "Core department does not have a reporting manager.");
+                    }
+                    else
+                    {
+                        var managerCodePart = managerCode.Contains(" - ")
+                            ? managerCode.Split(" - ")[0].Trim()
+                            : managerCode.Trim();
 
-                    var manager = managers.FirstOrDefault(m =>
-                        m.EmployeeCode.Equals(managerCode, StringComparison.OrdinalIgnoreCase)
-                        || m.EmployeeCode.Equals(managerCodePart, StringComparison.OrdinalIgnoreCase)
-                        || m.Name.Equals(managerCode, StringComparison.OrdinalIgnoreCase)
-                        || $"{m.EmployeeCode} - {m.Name}".Equals(managerCode, StringComparison.OrdinalIgnoreCase));
-                    if (manager is null) rowErrors.Add($"Reporting manager '{managerCode}' was not found.");
-                    else reportingManagerId = manager.Id;
+                        var manager = managers.FirstOrDefault(m =>
+                            m.EmployeeCode.Equals(managerCode, StringComparison.OrdinalIgnoreCase)
+                            || m.EmployeeCode.Equals(managerCodePart, StringComparison.OrdinalIgnoreCase)
+                            || m.Name.Equals(managerCode, StringComparison.OrdinalIgnoreCase)
+                            || $"{m.EmployeeCode} - {m.Name}".Equals(managerCode, StringComparison.OrdinalIgnoreCase));
+                        if (manager is null) AddErr("Reporting Manager Code", $"Reporting manager '{managerCode}' was not found.");
+                        else
+                        {
+                            reportingManagerId = manager.Id;
+                            if (departmentId.HasValue && designationId.HasValue)
+                            {
+                                var hierarchyErr = await ReportingHierarchyResolver.CheckAssignmentErrorAsync(
+                                    db,
+                                    departmentId,
+                                    designationId,
+                                    NullIfEmpty(subDepartmentVal),
+                                    reportingManagerId,
+                                    excludeEmployeeId: null,
+                                    ct);
+                                if (!string.IsNullOrWhiteSpace(hierarchyErr))
+                                    AddErr("Reporting Manager Code", hierarchyErr);
+                            }
+                        }
+                    }
                 }
+                else if (departmentId.HasValue && designationId.HasValue && !isCoreDepartment)
+                {
+                    var eligibility = await ReportingHierarchyResolver.GetEligibilityAsync(
+                        db,
+                        departmentId,
+                        designationId,
+                        NullIfEmpty(subDepartmentVal),
+                        excludeEmployeeCode: null,
+                        excludeEmployeeId: null,
+                        ct);
+                    if (eligibility.RequiresReportingManager)
+                    {
+                        AddErr("Reporting Manager Code",
+                            string.IsNullOrWhiteSpace(eligibility.EmptyReason)
+                                ? "Reporting Manager Code is required."
+                                : eligibility.EmptyReason);
+                    }
+                }
+
+                var workLocationVal = GetValue(values, "worklocation");
+                if (string.IsNullOrWhiteSpace(workLocationVal))
+                    AddErr("Work Location", "Work Location is required.");
+                else if (workLocationVal.Trim().Equals("Onsite", StringComparison.OrdinalIgnoreCase)
+                    && string.IsNullOrWhiteSpace(GetValue(values, "projectsite")))
+                    AddErr("Location (Onsite)", "Location (Onsite) is required when Work Location is Onsite.");
+
+                var joiningDateRaw = GetValue(values, "joiningdate");
+                if (string.IsNullOrWhiteSpace(joiningDateRaw))
+                    AddErr("Date of Joining", "Date of Joining is required.");
+                else if (ParseDate(joiningDateRaw) is null)
+                    AddErr("Date of Joining", "Date of Joining must be a valid date in dd-mm-yyyy format.");
 
                 Guid? employeeStatusId = null;
                 var statusName = GetValue(values, "status");
-                if (!string.IsNullOrWhiteSpace(statusName))
+                if (string.IsNullOrWhiteSpace(statusName))
+                {
+                    AddErr("Employee Status", "Employee Status is required.");
+                }
+                else
                 {
                     var st = employeeStatuses.FirstOrDefault(s =>
                         s.Name.Equals(statusName, StringComparison.OrdinalIgnoreCase));
-                    if (st is not null)
+                    if (st is null)
+                        AddErr("Employee Status", $"Employee Status '{statusName}' was not found.");
+                    else
                     {
                         employeeStatusId = st.Id;
                         statusName = st.Name;
                     }
                 }
+
+                if (string.IsNullOrWhiteSpace(GetValue(values, "workertype")))
+                    AddErr("Worker Type", "Worker Type is required.");
+                if (string.IsNullOrWhiteSpace(GetValue(values, "bonddelivered")))
+                    AddErr("Bond Delivered", "Bond Delivered is required.");
+                if (string.IsNullOrWhiteSpace(GetValue(values, "exptype")))
+                    AddErr("Exp / Fresher", "Exp / Fresher is required.");
 
                 var loginAccess = GetValue(values, "loginaccess");
                 bool createLogin;
@@ -1015,13 +1411,16 @@ internal sealed class EmployeeBulkImporter(AppDbContext db, EmployeeService empl
                 }
                 else
                 {
-                    rowErrors.Add("Login Access is required. Choose \"Employee and login\" or \"Employee only\".");
+                    AddErr("Login Access", "Login Access is required. Choose \"Employee and login\" or \"Employee only\".");
                     createLogin = false;
                 }
 
-                if (rowErrors.Count > 0)
+                if (rowFieldErrors.Count > 0)
                 {
-                    errors.Add(new EmployeeBulkRowError(excelRow, NullIfEmpty(code), string.Join(" ", rowErrors)));
+                    foreach (var (field, msg) in rowFieldErrors)
+                    {
+                        errors.Add(new EmployeeBulkRowError(excelRow, NullIfEmpty(code), msg, recordLabel, field));
+                    }
                     snapshot.AddBulkKeys(identity.EmployeeCode, identity.WorkEmail, identity.Phone);
                     continue;
                 }
@@ -1199,7 +1598,7 @@ internal sealed class EmployeeBulkImporter(AppDbContext db, EmployeeService empl
             {
                 stopwatch.Stop();
                 WriteAuditLog(originalFileName, dataRows, 0, errors, createdEntries, stopwatch.Elapsed);
-                return new EmployeeBulkUploadResult(0, errors.Count, errors);
+                return BuildFailedResult(errors, rawRows);
             }
 
             var created = 0;
@@ -1237,16 +1636,41 @@ internal sealed class EmployeeBulkImporter(AppDbContext db, EmployeeService empl
                 var message = ex is ConflictException conflict
                     ? conflict.Message
                     : ex.InnerException?.Message ?? ex.Message;
+                var fullName = $"{failed.Request.FirstName} {failed.Request.LastName}".Trim();
                 errors.Add(new EmployeeBulkRowError(
                     failed.ExcelRow == 0 ? 0 : failed.ExcelRow,
                     failed.Code,
-                    "Nothing was saved. " + message));
+                    "Nothing was saved. " + message,
+                    string.IsNullOrWhiteSpace(fullName) ? failed.Code : $"{fullName} ({failed.Code})",
+                    "Duplicate / Constraint"));
             }
 
             stopwatch.Stop();
             WriteAuditLog(originalFileName, dataRows, created, errors, createdEntries, stopwatch.Elapsed);
-            return new EmployeeBulkUploadResult(created, errors.Count, errors);
+            return errors.Count > 0
+                ? BuildFailedResult(errors, rawRows)
+                : new EmployeeBulkUploadResult(created, 0, []);
         }
+    }
+
+    private static EmployeeBulkUploadResult BuildFailedResult(
+        IReadOnlyList<EmployeeBulkRowError> errors,
+        IReadOnlyList<(int RowNumber, Dictionary<string, string> RawCells)> rawRows)
+    {
+        var failedRowCount = errors.Select(e => e.Row).Distinct().Count();
+        var bulkErrors = errors
+            .Select(e => new BulkRowError(e.Row, e.RecordLabel ?? e.EmployeeCode, e.Field, e.Message))
+            .ToList();
+        var errorReportBase64 = BulkExcelHelper.BuildErrorReportBase64(
+            bulkErrors,
+            EmployeeBulkWorkbook.Headers,
+            rawRows);
+        return new EmployeeBulkUploadResult(
+            0,
+            failedRowCount,
+            errors,
+            errorReportBase64,
+            "resources-bulk-error-report.xlsx");
     }
 
     private static void WriteAuditLog(
@@ -1433,6 +1857,7 @@ internal sealed class EmployeeBulkImporter(AppDbContext db, EmployeeService empl
         if (map.TryGetValue("alternatecontactnumber", out var acnCol)) map.TryAdd("altphone", acnCol);
         if (map.TryGetValue("alternatephone", out var altpCol)) map.TryAdd("altphone", altpCol);
         if (map.TryGetValue("altphone", out var altCol)) map.TryAdd("altphone", altCol);
+        if (map.TryGetValue("currentaddressrailwaystation", out var carsCol)) map.TryAdd("address", carsCol);
         if (map.TryGetValue("currentaddresscity", out var cacCol)) map.TryAdd("address", cacCol);
         if (map.TryGetValue("currentaddress", out var caCol)) map.TryAdd("address", caCol);
         if (map.TryGetValue("address", out var addrCol)) map.TryAdd("address", addrCol);
@@ -1496,6 +1921,67 @@ internal sealed class EmployeeBulkImporter(AppDbContext db, EmployeeService empl
         return values;
     }
 
+    internal static void ValidateEducationYears(
+        string? gradDegree,
+        string? gradYear,
+        string? postGradDegree,
+        string? postGradYear,
+        Action<string?, string> addErr)
+    {
+        var currentYear = DateTime.UtcNow.Year;
+
+        void ValidatePair(
+            string? degree,
+            string? year,
+            string degreeField,
+            string yearField,
+            string missingDegreeMessage,
+            string missingYearMessage,
+            string rangePrefix)
+        {
+            var hasDegree = !string.IsNullOrWhiteSpace(degree)
+                && !degree.Equals("NA", StringComparison.OrdinalIgnoreCase);
+            var hasYear = !string.IsNullOrWhiteSpace(year)
+                && !year.Equals("NA", StringComparison.OrdinalIgnoreCase);
+
+            if (hasYear && !hasDegree)
+                addErr(degreeField, missingDegreeMessage);
+            if (hasDegree && !hasYear)
+                addErr(yearField, missingYearMessage);
+            if (hasYear)
+            {
+                if (!int.TryParse(year!.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
+                    || parsed < 1950 || parsed > currentYear)
+                {
+                    addErr(yearField, $"{rangePrefix} must be between 1950 and {currentYear}.");
+                }
+            }
+        }
+
+        ValidatePair(
+            gradDegree,
+            gradYear,
+            "Graduation Degree Name",
+            "Graduation - Passing Year",
+            "Graduation degree name is required when graduation passing year is selected.",
+            "Graduation passing year is required when graduation degree is selected.",
+            "Graduation year");
+
+        ValidatePair(
+            postGradDegree,
+            postGradYear,
+            "Post Graduation Degree Name",
+            "Post Graduation - Passing Year",
+            "Post graduation degree name is required when post graduation passing year is selected.",
+            "Post graduation passing year is required when post graduation degree is selected.",
+            "Post graduation year");
+
+        if (!GraduationYearRules.IsPostGradYearAfterGradYear(gradYear, postGradYear))
+        {
+            addErr("Post Graduation - Passing Year", GraduationYearRules.PostGradMessage + ".");
+        }
+    }
+
     private static string ReadCell(IXLCell cell)
     {
         if (cell.IsEmpty()) return "";
@@ -1503,7 +1989,13 @@ internal sealed class EmployeeBulkImporter(AppDbContext db, EmployeeService empl
             return cell.GetDateTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         if (cell.DataType == XLDataType.Number)
         {
-            if (cell.TryGetValue(out DateTime dateTime) && dateTime.Year > 1900)
+            var fmtId = cell.Style.NumberFormat.NumberFormatId;
+            var fmt = cell.Style.NumberFormat.Format ?? string.Empty;
+            var isDateFormat = (fmtId >= 14 && fmtId <= 22)
+                || (fmt.Contains('y', StringComparison.OrdinalIgnoreCase)
+                    && (fmt.Contains('m', StringComparison.OrdinalIgnoreCase)
+                        || fmt.Contains('d', StringComparison.OrdinalIgnoreCase)));
+            if (isDateFormat && cell.TryGetValue(out DateTime dateTime) && dateTime.Year > 1900)
                 return dateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
             return cell.GetDouble().ToString("0", CultureInfo.InvariantCulture);
         }
@@ -1526,6 +2018,16 @@ internal sealed class EmployeeBulkImporter(AppDbContext db, EmployeeService empl
 
     private static string? NullIfEmpty(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    internal static bool IsNoManagerPlaceholder(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return true;
+        var trimmed = value.Trim();
+        return trimmed.Equals("Not Required", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("NA", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("N/A", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("None", StringComparison.OrdinalIgnoreCase);
+    }
 
     private static DateOnly? ParseDate(string raw)
     {

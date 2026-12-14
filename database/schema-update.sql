@@ -96,6 +96,32 @@ CREATE UNIQUE INDEX IF NOT EXISTS "IX_mst_screen_options_Category_Name_Parent"
     ON master.mst_screen_options ("Category", "Name", "ParentName")
     WHERE "DeletedAtUtc" IS NULL;
 
+CREATE TABLE IF NOT EXISTS master.mst_reporting_hierarchy (
+    "Id" uuid NOT NULL,
+    "RoleKey" character varying(80) NOT NULL,
+    "MatchType" character varying(30) NOT NULL DEFAULT 'Role',
+    "DisplayName" character varying(120) NOT NULL,
+    "TierRank" integer NOT NULL,
+    "AllowedManagerRoles" character varying(500) NOT NULL DEFAULT '',
+    "Scope" character varying(60) NOT NULL DEFAULT 'DepartmentAndSubDepartment',
+    "RequiresReportingManager" boolean NOT NULL DEFAULT true,
+    "SortOrder" integer NOT NULL DEFAULT 0,
+    "IsActive" boolean NOT NULL DEFAULT true,
+    "CreatedAtUtc" timestamp with time zone NOT NULL DEFAULT now(),
+    "UpdatedAtUtc" timestamp with time zone,
+    "CreatedBy" uuid,
+    "UpdatedBy" uuid,
+    "DeletedAtUtc" timestamp with time zone,
+    CONSTRAINT "PK_mst_reporting_hierarchy" PRIMARY KEY ("Id")
+);
+
+ALTER TABLE master.mst_reporting_hierarchy
+    ADD COLUMN IF NOT EXISTS "MatchType" character varying(30) NOT NULL DEFAULT 'Role';
+
+CREATE UNIQUE INDEX IF NOT EXISTS "IX_mst_reporting_hierarchy_RoleKey"
+    ON master.mst_reporting_hierarchy ("RoleKey")
+    WHERE "DeletedAtUtc" IS NULL;
+
 INSERT INTO public."__EFMigrationsHistory" ("MigrationId", "ProductVersion")
 SELECT '20261123140000_AddAllocationWorkingAndPmoRoute', '10.0.4'
 WHERE NOT EXISTS (

@@ -10,6 +10,7 @@ import {
   User,
   UserRound,
   Pencil,
+  Plus,
   Check,
   X,
   Search,
@@ -22,8 +23,10 @@ import {
   Tag,
   UserCheck,
   Loader2,
+  History,
 } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
+import { ModuleActivityLogsModal } from "@/components/module-activity-logs";
 import { useRoleContext } from "@/lib/role-context";
 import { usePermissions } from "@/lib/permissions";
 import { HealthPill, ProgressBar } from "@/components/pills";
@@ -31,6 +34,7 @@ import { KycDocPreviewModal } from "@/modules/customers/components/kyc-preview-m
 import { fetchClient, mapApiClient, updateClient, formatCustomerId, getSubVentureKycUrl } from "@/modules/customers/api/clients";
 import { EditCustomerInfoModal } from "@/modules/customers/components/edit-customer-info-modal";
 import { EditSubVentureModal } from "@/modules/customers/components/edit-sub-venture-modal";
+import { NewClientModal } from "@/modules/customers/pages/customers-list-page";
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -95,12 +99,13 @@ export function CustomerDetailPage() {
   const { client: routeClient } = customerDetailRoute.useLoaderData();
   const { clientId } = customerDetailRoute.useParams();
   const searchParams = customerDetailRoute.useSearch();
-  const { isDhanshree, isSales, isAdmin } = useRoleContext();
+  const { isDhanshree, isSales, isAdmin, isAdminLogin } = useRoleContext();
   const { canView, canManage, loading: permissionsLoading } = usePermissions();
   const navigate = useNavigate();
 
   const canViewCustomerDetail = canView("customer-detail");
   const canManageCustomerDetail = canManage("customer-detail");
+  const canOnboardSubVenture = canManageCustomerDetail || canManage("customers");
 
   const [filter, setFilter] = useState<FilterTab>(searchParams.status || "all");
   const [healthFilter, setHealthFilter] = useState<HealthFilter>("all");
@@ -109,6 +114,8 @@ export function CustomerDetailPage() {
   const [kycPreviewOpen, setKycPreviewOpen] = useState(false);
   const [editCustomerOpen, setEditCustomerOpen] = useState(false);
   const [editSubVentureOpen, setEditSubVentureOpen] = useState(false);
+  const [onboardSubVentureOpen, setOnboardSubVentureOpen] = useState(false);
+  const [activityLogsOpen, setActivityLogsOpen] = useState(false);
 
   useEffect(() => {
     if (searchParams.status) {
@@ -121,6 +128,7 @@ export function CustomerDetailPage() {
   useEffect(() => {
     setSelectedSpoc(null);
     setHealthFilter("all");
+    setOnboardSubVentureOpen(false);
   }, [clientId]);
 
   useEffect(() => {
@@ -369,17 +377,6 @@ export function CustomerDetailPage() {
     [clientProjects, years],
   );
 
-  const isNewCustomer = useMemo(() => {
-    if (!client || client.clientType === "OLD") return false;
-    const dateStr = client.customerSince || client.createdAtUtc;
-    if (!dateStr) return false;
-    const d = new Date(dateStr.includes("T") ? dateStr : `${dateStr}T00:00:00`);
-    if (isNaN(d.getTime())) return false;
-    const sixMonthsAgo = new Date();
-    sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 6);
-    return d >= sixMonthsAgo;
-  }, [client]);
-
   const isClientActive = useMemo(() => {
     if (!client) return false;
     const sixMonthsAgo = new Date();
@@ -538,12 +535,24 @@ export function CustomerDetailPage() {
       subtitle={`${formatCustomerId(client.id)} · ${client.industry} · 360° Client View`}
     >
       {/* Breadcrumb */}
-      <nav className="mb-3 flex items-center gap-1 text-xs text-muted-foreground">
-        <Link to="/customers" className="hover:text-foreground">
-          Customers
-        </Link>
-        <ChevronRight className="h-3 w-3" />
-        <span className="text-foreground font-medium">{client.name}</span>
+      <nav className="mb-3 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+        <div className="flex items-center gap-1">
+          <Link to="/customers" className="hover:text-foreground">
+            Customers
+          </Link>
+          <ChevronRight className="h-3 w-3" />
+          <span className="text-foreground font-medium">{client.name}</span>
+        </div>
+        {isAdminLogin && (
+          <button
+            type="button"
+            onClick={() => setActivityLogsOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent cursor-pointer"
+          >
+            <History className="h-3.5 w-3.5" />
+            Activity Logs
+          </button>
+        )}
       </nav>
 
       {/* ── REDESIGNED CLIENT HEADER BANNER ── */}
@@ -567,15 +576,6 @@ export function CustomerDetailPage() {
                   <Tag className="h-3 w-3 text-muted-foreground" />
                   {formatCustomerId(client.id)}
                 </span>
-
-                {/* Customer Type Badge: Shows when onboarded, disappears after 6 months */}
-                {isNewCustomer && (
-                  <span
-                    className="inline-flex items-center rounded-full border border-primary/30 bg-primary/10 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-primary"
-                  >
-                    New Customer
-                  </span>
-                )}
 
                 {/* Active / Inactive Status */}
                 <span
@@ -765,10 +765,10 @@ export function CustomerDetailPage() {
       <div className="grid gap-4 xl:grid-cols-4 xl:items-stretch xl:min-h-[calc(100vh-15rem)]">
         {/* ── MAIN PROJECTS SECTION ── */}
         <section className="xl:col-span-3 flex min-h-0 flex-col gap-3">
-          {/* ── SPOC Contacts + Sub-venture filter — side by side ── */}
-          <div className="flex shrink-0 items-stretch gap-3">
+          {/* ── SPOC Contacts + Sub-venture filter — 60-40 side by side ── */}
+          <div className="grid shrink-0 grid-cols-1 gap-3 md:grid-cols-5">
             {/* SPOC Contacts — follows the sub-venture filter */}
-            <div className="min-w-0 flex-1 rounded-xl border border-border bg-card shadow-sm">
+            <div className="min-w-0 md:col-span-3 rounded-xl border border-border bg-card shadow-sm">
               <div className="border-b border-border px-4 py-3">
                 <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                   <User className="h-3.5 w-3.5" />
@@ -859,11 +859,21 @@ export function CustomerDetailPage() {
             </div>
 
             {/* Sub-venture filter — SPOC list + notes depend on this selection */}
-            <div className="w-72 shrink-0 rounded-xl border border-border bg-card shadow-sm">
-              <div className="border-b border-border px-4 py-3">
-                <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                  <Layers className="h-3.5 w-3.5" /> Filter by Sub-venture
+            <div className="min-w-0 md:col-span-2 rounded-xl border border-border bg-card shadow-sm">
+              <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2.5">
+                <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground whitespace-nowrap">
+                  <Layers className="h-3.5 w-3.5 shrink-0" /> Filter by Sub-venture
                 </h3>
+                {canOnboardSubVenture && (
+                  <button
+                    type="button"
+                    onClick={() => setOnboardSubVentureOpen(true)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-[11px] font-medium text-primary-foreground hover:bg-primary/90 cursor-pointer shadow-2xs transition-colors"
+                    title="Onboard a new sub-venture under this customer"
+                  >
+                    <Plus className="h-3 w-3" /> New Sub-Venture
+                  </button>
+                )}
               </div>
               <div className="space-y-2 p-3">
                 {subVentures.length > 0 ? (
@@ -1116,10 +1126,6 @@ export function CustomerDetailPage() {
                 { label: "Customer Name", value: client.name },
                 { label: "Industry", value: client.industry },
                 { label: "Billing Medium", value: client.billingMedium || "—" },
-                {
-                  label: "Customer Type",
-                  value: isNewCustomer ? "New Customer" : "Existing Customer",
-                },
                 { label: "Status", value: isClientActive ? "Active" : "Inactive" },
                 { label: "Customer Since", value: clientSinceDate },
                 { label: "Engagement Manager", value: emName !== "—" ? emName : "—" },
@@ -1431,6 +1437,30 @@ export function CustomerDetailPage() {
         />
       )}
 
+      {client && onboardSubVentureOpen && canOnboardSubVenture && (
+        <NewClientModal
+          apiClients={[client]}
+          preselectedCustomer={client}
+          onClose={() => setOnboardSubVentureOpen(false)}
+          onCreated={(result) => {
+            setOnboardSubVentureOpen(false);
+            fetchClient(client.id)
+              .then((fresh) => {
+                if (!fresh) return;
+                const mapped = mapApiClient(fresh);
+                setClient(mapped);
+                if (result?.subVentureName) {
+                  setSvFilter(result.subVentureName);
+                  setSelectedSpoc(null);
+                }
+              })
+              .catch(() => {
+                toast.error("Sub-venture saved, but the profile could not be refreshed.");
+              });
+          }}
+        />
+      )}
+
       {client && (
         <KycDocPreviewModal
           open={kycPreviewOpen}
@@ -1519,6 +1549,16 @@ export function CustomerDetailPage() {
             </div>
           </div>
         </div>
+      )}
+      {isAdminLogin && (
+        <ModuleActivityLogsModal
+          open={activityLogsOpen}
+          onOpenChange={setActivityLogsOpen}
+          module="customers"
+          entityId={client.id}
+          title={`${client.name} — Activity Logs`}
+          subtitle="Audit trail for this customer profile and KYC updates."
+        />
       )}
     </AppShell>
   );

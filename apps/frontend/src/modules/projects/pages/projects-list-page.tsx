@@ -16,9 +16,12 @@ import {
   FileText,
   Clock,
   User,
+  History,
 } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
+import { BulkUploadModal } from "@/components/bulk-upload-modal";
+import { ModuleActivityLogsModal } from "@/components/module-activity-logs";
 import { useRoleContext } from "@/lib/role-context";
 import { usePermissions } from "@/lib/permissions";
 import { dhStore, useDhStore } from "@/lib/workspace-store";
@@ -43,7 +46,7 @@ type Tab = (typeof tabs)[number];
 
 export function ProjectsListPage() {
   const { years } = useFinancialYear();
-  const { isAdmin, isDhanshree, isEmployee, assignedProjects } = useRoleContext();
+  const { isAdmin, isAdminLogin, isDhanshree, isEmployee, assignedProjects } = useRoleContext();
   const { canView, canManage, hasPermission } = usePermissions();
   const canViewProjects = isAdmin || isDhanshree || canView("projects");
   const canManageProjects = isAdmin || isDhanshree || canManage("projects");
@@ -65,6 +68,7 @@ export function ProjectsListPage() {
   };
   const [q, setQ] = useState("");
   const [draftsOpen, setDraftsOpen] = useState(false);
+  const [activityLogsOpen, setActivityLogsOpen] = useState(false);
   const [backendDrafts, setBackendDrafts] = useState<ProjectDraftListDto[]>([]);
   const [draftsLoaded, setDraftsLoaded] = useState(false);
   const [loadingDrafts, setLoadingDrafts] = useState(false);
@@ -112,6 +116,7 @@ export function ProjectsListPage() {
   const [dbClients, setDbClients] = useState<ApiClient[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -174,7 +179,7 @@ export function ProjectsListPage() {
     return () => {
       active = false;
     };
-  }, [extraCount]);
+  }, [extraCount, refreshTick]);
 
   const clients = useMemo(() => {
     return dbClients.map(mapApiClient);
@@ -334,6 +339,16 @@ export function ProjectsListPage() {
           />
         </div>
         <div className="ml-auto flex items-center gap-2">
+          {isAdminLogin && (
+            <button
+              type="button"
+              onClick={() => setActivityLogsOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium hover:bg-accent cursor-pointer"
+            >
+              <History className="h-3.5 w-3.5" />
+              Activity Logs
+            </button>
+          )}
           {/* Drafts button — requires Manage Projects access, hidden for Employees */}
           {canManageProjects && !isEmployee && (
             <button
@@ -361,6 +376,18 @@ export function ProjectsListPage() {
               { value: "list", label: <><List className="h-3.5 w-3.5" /> List</> },
             ]}
           />
+          {canManageProjects && (
+            <BulkUploadModal
+              triggerLabel="Bulk Upload"
+              title="Bulk Upload Projects"
+              description="Create multiple projects in bulk from the standard Excel template. Validation is strict all-or-nothing."
+              samplePath="/api/v1/projects/bulk/sample"
+              sampleFileName="projects-bulk-upload-sample.xlsx"
+              uploadPath="/api/v1/projects/bulk"
+              itemNoun="project"
+              onImported={() => setRefreshTick((t) => t + 1)}
+            />
+          )}
           {canManageProjects && (
             <button
               onClick={() => navigate({ to: "/projects/new" })}
@@ -784,6 +811,15 @@ export function ProjectsListPage() {
           </aside>
         </div>,
         document.body,
+      )}
+      {isAdminLogin && (
+        <ModuleActivityLogsModal
+          open={activityLogsOpen}
+          onOpenChange={setActivityLogsOpen}
+          module="projects"
+          title="Projects Activity Logs"
+          subtitle="Audit trail of project, WBS, task, team, and draft changes across projects."
+        />
       )}
     </AppShell>
   );

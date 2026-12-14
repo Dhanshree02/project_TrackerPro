@@ -192,9 +192,34 @@ public class EmployeesController(IEmployeeService employees) : ControllerBase
     }
 
     [HttpGet("meta/reporting-managers")]
-    public async Task<ActionResult<ApiResponse<IReadOnlyList<MetaOptionDto>>>> ReportingManagers(CancellationToken ct)
+    public async Task<ActionResult<ApiResponse<IReadOnlyList<MetaOptionDto>>>> ReportingManagers(
+        [FromQuery] Guid? departmentId,
+        [FromQuery] Guid? designationId,
+        [FromQuery] string? subDepartment,
+        [FromQuery] string? excludeEmployeeCode,
+        CancellationToken ct)
     {
-        return Ok(ApiResponse<IReadOnlyList<MetaOptionDto>>.Ok(await employees.GetReportingManagersAsync(ct)));
+        return Ok(ApiResponse<IReadOnlyList<MetaOptionDto>>.Ok(
+            await employees.GetReportingManagersAsync(departmentId, designationId, subDepartment, excludeEmployeeCode, ct)));
+    }
+
+    [HttpGet("meta/reporting-managers/eligibility")]
+    public async Task<ActionResult<ApiResponse<ReportingManagerEligibilityDto>>> ReportingManagerEligibility(
+        [FromQuery] Guid? departmentId,
+        [FromQuery] Guid? designationId,
+        [FromQuery] string? subDepartment,
+        [FromQuery] string? excludeEmployeeCode,
+        CancellationToken ct)
+    {
+        return Ok(ApiResponse<ReportingManagerEligibilityDto>.Ok(
+            await employees.GetReportingManagerEligibilityAsync(departmentId, designationId, subDepartment, excludeEmployeeCode, ct)));
+    }
+
+    [HttpGet("meta/reporting-hierarchy")]
+    public async Task<ActionResult<ApiResponse<IReadOnlyList<ReportingHierarchyRuleDto>>>> ReportingHierarchy(CancellationToken ct)
+    {
+        return Ok(ApiResponse<IReadOnlyList<ReportingHierarchyRuleDto>>.Ok(
+            await employees.GetReportingHierarchyRulesAsync(ct)));
     }
 
     [HttpPost("meta/reporting-managers")]

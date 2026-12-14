@@ -16,9 +16,12 @@ import {
   Users,
   ArrowRight,
   AlertTriangle,
+  History,
 } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
+import { ModuleActivityLogsModal } from "@/components/module-activity-logs";
+import { useRoleContext } from "@/lib/role-context";
 import { SearchableSelect } from "@/components/creatable-catalog-select";
 import { RowsPerPageSelect } from "@/components/rows-per-page-select";
 import { Avatar } from "@/components/pills";
@@ -151,6 +154,8 @@ function isViewManageOnlyRow(row?: AccessRow | null, parent?: AccessRow | null |
 }
 
 export function RolesPermissionsPage() {
+  const { isAdminLogin } = useRoleContext();
+  const [activityLogsOpen, setActivityLogsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<"rolewise" | "userwise">("rolewise");
   const [roles, setRoles] = useState<ApiRole[]>([]);
   const [modules, setModules] = useState<SidebarModule[]>([]);
@@ -442,6 +447,16 @@ export function RolesPermissionsPage() {
               { value: "userwise", label: <><Users className="h-3.5 w-3.5" /> Userwise Access</> },
             ]}
           />
+          {isAdminLogin && (
+            <button
+              type="button"
+              onClick={() => setActivityLogsOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium hover:bg-accent cursor-pointer"
+            >
+              <History className="h-3.5 w-3.5" />
+              Activity Logs
+            </button>
+          )}
         </div>
 
         {activeTab === "rolewise" ? (
@@ -557,6 +572,15 @@ export function RolesPermissionsPage() {
       <UserwiseAccessView />
     )}
   </div>
+  {isAdminLogin && (
+    <ModuleActivityLogsModal
+      open={activityLogsOpen}
+      onOpenChange={setActivityLogsOpen}
+      module="settings"
+      title="Settings Activity Logs"
+      subtitle="Audit trail of roles, permissions, users, masters, and holiday calendar changes."
+    />
+  )}
 </AppShell>
   );
 }

@@ -9,6 +9,7 @@ using PMS.API.Modules.Customers.Models;
 using PMS.API.Modules.Resources.Models;
 using PMS.API.Modules.Users.Models;
 using PMS.API.Infrastructure.Persistence;
+using PMS.API.Modules.Audit.Services;
 using PMS.API.Shared.Validation;
 
 namespace PMS.API.Modules.Customers.Services;
@@ -17,7 +18,8 @@ public sealed class ClientService(
     AppDbContext db,
     ICurrentUserService currentUser,
     PMS.API.Modules.ActionCentre.Services.IActionNotificationService notificationService,
-    IPortfolioAccessService portfolio) : IClientService
+    IPortfolioAccessService portfolio,
+    IModuleActivityLogService? activityLogs = null) : IClientService
 {
     public async Task<PagedResult<ClientDto>> GetClientsAsync(
         int page,
@@ -163,6 +165,18 @@ public sealed class ClientService(
                 created.EngagementManager,
                 created.SalesManagerId,
                 created.SalesManager,
+                ct);
+        }
+
+        if (activityLogs is not null)
+        {
+            await activityLogs.LogAsync(
+                AuditModuleNames.Customers,
+                "Customer",
+                created.Id.ToString(),
+                created.Name,
+                AuditActionNames.Created,
+                $"Created customer {created.Name} with {created.SubVentures.Count} sub-venture(s).",
                 ct);
         }
 
@@ -554,6 +568,24 @@ public sealed class ClientService(
                 ct);
         }
 
+        if (activityLogs is not null)
+        {
+            var summary = $"Updated customer {updated.Name}.";
+            if (newlyAddedSubVentures.Count > 0 || editedSubVentures.Count > 0)
+            {
+                summary = $"Updated customer {updated.Name} (added {newlyAddedSubVentures.Count} sub-venture(s), updated {editedSubVentures.Count} sub-venture(s)).";
+            }
+
+            await activityLogs.LogAsync(
+                AuditModuleNames.Customers,
+                "Customer",
+                updated.Id.ToString(),
+                updated.Name,
+                AuditActionNames.Updated,
+                summary,
+                ct);
+        }
+
         return MapToDto(updated, clientCodes.GetValueOrDefault(updated.Id));
     }
 
@@ -564,6 +596,19 @@ public sealed class ClientService(
 
         db.Clients.Remove(client); // SaveChanges converts to soft delete (DeletedAtUtc)
         await db.SaveChangesAsync(ct);
+
+        if (activityLogs is not null)
+        {
+            await activityLogs.LogAsync(
+                AuditModuleNames.Customers,
+                "Customer",
+                client.Id.ToString(),
+                client.Name,
+                AuditActionNames.Deleted,
+                $"Deleted customer {client.Name}.",
+                ct);
+        }
+
         return true;
     }
 
@@ -1122,6 +1167,18 @@ public sealed class ClientService(
                 ct);
         }
 
+        if (activityLogs is not null)
+        {
+            await activityLogs.LogAsync(
+                AuditModuleNames.Customers,
+                "Customer KYC",
+                reloaded.Id.ToString(),
+                reloaded.Name,
+                AuditActionNames.Updated,
+                $"{(kycReplaced ? "Replaced" : "Uploaded")} KYC document '{reloaded.KycDocumentName}' for customer {reloaded.Name}.",
+                ct);
+        }
+
         return MapToDto(reloaded, clientCodes.GetValueOrDefault(reloaded.Id));
     }
 
@@ -1167,6 +1224,18 @@ public sealed class ClientService(
                 reloaded.EngagementManager,
                 reloaded.SalesManagerId,
                 reloaded.SalesManager,
+                ct);
+        }
+
+        if (activityLogs is not null)
+        {
+            await activityLogs.LogAsync(
+                AuditModuleNames.Customers,
+                "Sub-Venture KYC",
+                reloaded.Id.ToString(),
+                $"{reloaded.Name} — {sv.Name}",
+                AuditActionNames.Updated,
+                $"{(kycReplaced ? "Replaced" : "Uploaded")} KYC document '{sv.KycDocumentName}' for sub-venture {sv.Name}.",
                 ct);
         }
 

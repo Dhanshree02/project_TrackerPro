@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using PMS.API.Infrastructure.Persistence;
+using PMS.API.Modules.Audit.Services;
 using PMS.API.Modules.Projects.DTOs;
 using PMS.API.Modules.Projects.Models;
 using PMS.API.Shared.Common.Wrappers;
@@ -7,7 +8,9 @@ using PMS.API.Shared.Exceptions;
 
 namespace PMS.API.Modules.Projects.Services;
 
-public sealed class ProjectDraftService(AppDbContext db) : IProjectDraftService
+public sealed class ProjectDraftService(
+    AppDbContext db,
+    IModuleActivityLogService? activityLogs = null) : IProjectDraftService
 {
     public async Task<PagedResult<ProjectDraftListDto>> GetDraftsAsync(ProjectDraftQueryParameters queryParams, CancellationToken ct = default)
     {
@@ -77,6 +80,10 @@ public sealed class ProjectDraftService(AppDbContext db) : IProjectDraftService
 
         // Reload to retrieve database-generated values including xmin RowVersion
         var saved = await db.ProjectDrafts.AsNoTracking().FirstAsync(x => x.Id == draft.Id, ct);
+        if (activityLogs is not null)
+        {
+            await activityLogs.LogAsync(AuditModuleNames.Projects, "Project Draft", saved.Id.ToString(), saved.ProjectName, AuditActionNames.Created, $"Saved project draft '{saved.ProjectName}'.", ct);
+        }
         return MapToDto(saved);
     }
 
@@ -113,6 +120,10 @@ public sealed class ProjectDraftService(AppDbContext db) : IProjectDraftService
         }
 
         var updated = await db.ProjectDrafts.AsNoTracking().FirstAsync(x => x.Id == draft.Id, ct);
+        if (activityLogs is not null)
+        {
+            await activityLogs.LogAsync(AuditModuleNames.Projects, "Project Draft", updated.Id.ToString(), updated.ProjectName, AuditActionNames.Updated, $"Updated project draft '{updated.ProjectName}'.", ct);
+        }
         return MapToDto(updated);
     }
 
@@ -123,6 +134,10 @@ public sealed class ProjectDraftService(AppDbContext db) : IProjectDraftService
 
         db.ProjectDrafts.Remove(draft); // triggers soft delete in AppDbContext
         await db.SaveChangesAsync(ct);
+        if (activityLogs is not null)
+        {
+            await activityLogs.LogAsync(AuditModuleNames.Projects, "Project Draft", draft.Id.ToString(), draft.ProjectName, AuditActionNames.Deleted, $"Deleted project draft '{draft.ProjectName}'.", ct);
+        }
         return true;
     }
 

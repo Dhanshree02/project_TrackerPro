@@ -23,6 +23,9 @@ import { paginateSlice, paginationRange, totalPageCount } from "@/lib/pagination
 import { normalizeOnFloorRole, uniqueOnFloorRoleLabels } from "@/lib/on-floor-role";
 import { cn, formatDateDMY } from "@/lib/utils";
 import { toast } from "sonner";
+import { fetchMyAssignedProjects } from "@/modules/projects/api/project-issues";
+import { fetchProjects } from "@/modules/projects/api/projects";
+import { requestProjectTeamMemberAllocation } from "@/modules/projects/api/project-team-members";
 import { teamDataService, type TeamCalendarPayload } from "./services/teamDataService";
 import {
   attendanceMeta,
@@ -314,7 +317,7 @@ function TeamWorkloadTasksModal({
           </div>
 
           <div className="md:col-span-2 space-y-3">
-            <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            <h4 className="text-sm font-semibold tracking-wide text-muted-foreground">
               Active Project Allocation
             </h4>
             {allocations.length > 0 ? (
@@ -353,14 +356,31 @@ function TeamRequestAllocationModal({
   member,
   colleagues,
   onClose,
+  onSubmitted,
 }: {
   member: TeamMember;
   colleagues: TeamMember[];
   onClose: () => void;
+  onSubmitted?: () => void;
 }) {
+  const isIntern =
+    (member.employeeCode ?? "").toUpperCase().startsWith("TKI-") ||
+    (member.designation ?? "").toLowerCase().includes("intern") ||
+    (member.jobRoleName ?? "").toLowerCase().includes("intern");
+
+  const [projectId, setProjectId] = useState("");
+  const [projects, setProjects] = useState<Array<{ id: string; name: string; projectCode?: string | null }>>([]);
+  const [loadingProjects, setLoadingProjects] = useState(true);
+  const [resourceType, setResourceType] = useState<"Dedicated" | "Shared Resource">(
+    isIntern ? "Shared Resource" : "Dedicated",
+  );
+  const [billability, setBillability] = useState<"Billable" | "Non-Billable">(
+    isIntern ? "Non-Billable" : "Billable",
+  );
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const [comment, setComment] = useState("");
+  const [submitting, setSubmitting] = useState(false);
   const [taggedPeople, setTaggedPeople] = useState<TeamMember[]>([]);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [mentionIndex, setMentionIndex] = useState(-1);
@@ -369,6 +389,32 @@ function TeamRequestAllocationModal({
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const managerDisplay = member.reportingManagerName?.trim() || "Reporting Manager";
+
+  useEffect(() => {
+    let active = true;
+    setLoadingProjects(true);
+    Promise.all([
+      fetchMyAssignedProjects().catch(() => []),
+      fetchProjects({ perPage: 200 }).then((r) => r.items ?? []).catch(() => []),
+    ])
+      .then(([assigned, all]) => {
+        if (!active) return;
+        const map = new Map<string, { id: string; name: string; projectCode?: string | null }>();
+        [...assigned, ...all].forEach((p) => {
+          if (p?.id && p?.name && !map.has(p.id)) {
+            map.set(p.id, { id: p.id, name: p.name, projectCode: p.projectCode });
+          }
+        });
+        const sorted = Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+        setProjects(sorted);
+      })
+      .finally(() => {
+        if (active) setLoadingProjects(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const filteredPeople = useMemo(() => {
     if (mentionQuery === null) return [];
@@ -454,8 +500,12 @@ function TeamRequestAllocationModal({
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!projectId) {
+      toast.error("Please select a project");
+      return;
+    }
     if (!startDate || !endDate) {
       toast.error("Please enter both start and end dates");
       return;
@@ -464,8 +514,32 @@ function TeamRequestAllocationModal({
       toast.error("Start date cannot be after end date");
       return;
     }
-    toast.success(`Allocation request for ${member.name} sent to ${managerDisplay}!`);
-    onClose();
+    setSubmitting(true);
+    try {
+      const created = await requestProjectTeamMemberAllocation(projectId, {
+        employeeId: member.id,
+        allocationStartDate: startDate,
+        allocationEndDate: endDate,
+        billability,
+        resourceType,
+        isTeamLead: false,
+        isShadowTeam: isIntern,
+        notes: comment.trim() || undefined,
+      });
+      if (created.status === "Approved") {
+        toast.success(`${member.name} has been added to ${created.projectName || "the project team"}!`);
+      } else {
+        toast.success(
+          `Allocation request for ${member.name} sent to ${created.approverName || managerDisplay}!`,
+        );
+      }
+      onSubmitted?.();
+      onClose();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to send allocation request");
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -509,7 +583,54 @@ function TeamRequestAllocationModal({
           </span>
         </div>
 
-        <form autoComplete="off" onSubmit={handleSubmit} className="space-y-4">
+        <form autoComplete="off" onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
+          <div className="block">
+            <span className="mb-1 block text-xs font-medium text-muted-foreground">
+              Project <span className="text-destructive">*</span>
+            </span>
+            <SearchableSelect
+              value={projectId}
+              onChange={setProjectId}
+              disabled={loadingProjects}
+              placeholder={loadingProjects ? "Loading projects..." : "Select project..."}
+              options={projects.map((p) => ({
+                value: p.id,
+                label: p.projectCode ? `${p.name} (${p.projectCode})` : p.name,
+              }))}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="block">
+              <span className="mb-1 block text-xs font-medium text-muted-foreground">
+                Resource Type
+              </span>
+              <SearchableSelect
+                value={resourceType}
+                onChange={(v) => setResourceType((v || "Dedicated") as "Dedicated" | "Shared Resource")}
+                clearable={false}
+                options={[
+                  { value: "Dedicated", label: "Dedicated" },
+                  { value: "Shared Resource", label: "Shared Resource" },
+                ]}
+              />
+            </div>
+            <div className="block">
+              <span className="mb-1 block text-xs font-medium text-muted-foreground">
+                Billability
+              </span>
+              <SearchableSelect
+                value={billability}
+                onChange={(v) => setBillability((v || "Billable") as "Billable" | "Non-Billable")}
+                clearable={false}
+                options={[
+                  { value: "Billable", label: "Billable" },
+                  { value: "Non-Billable", label: "Non-Billable" },
+                ]}
+              />
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="block">
               <span className="mb-1 block text-xs font-medium text-muted-foreground">
@@ -612,15 +733,17 @@ function TeamRequestAllocationModal({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-md border border-input bg-card px-4 py-2 text-sm font-medium text-foreground hover:bg-accent transition-colors"
+              disabled={submitting}
+              className="rounded-md border border-input bg-card px-4 py-2 text-sm font-medium text-foreground hover:bg-accent transition-colors disabled:opacity-50"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 shadow-sm transition-all"
+              disabled={submitting || !projectId}
+              className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 shadow-sm transition-all disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              Send Request
+              {submitting ? "Sending..." : "Send Request"}
             </button>
           </div>
         </form>
@@ -1955,6 +2078,9 @@ export function MyTeamPage() {
             member={allocRequestMember}
             colleagues={teamMembers}
             onClose={() => setAllocRequestMember(null)}
+            onSubmitted={() => {
+              void loadCalendar(selectedMonth);
+            }}
           />
         )}
       </div>

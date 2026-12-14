@@ -1,12 +1,15 @@
 using Microsoft.EntityFrameworkCore;
 using PMS.API.Infrastructure.Persistence;
+using PMS.API.Modules.Audit.Services;
 using PMS.API.Modules.Catalogs.DTOs;
 using PMS.API.Modules.Projects.Models;
 using PMS.API.Shared.Exceptions;
 
 namespace PMS.API.Modules.Catalogs.Services;
 
-public sealed class ProjectMastersService(AppDbContext db) : IProjectMastersService
+public sealed class ProjectMastersService(
+    AppDbContext db,
+    IModuleActivityLogService? activityLogs = null) : IProjectMastersService
 {
     private const string DefaultSubDepartmentName = "General";
 
@@ -85,6 +88,17 @@ public sealed class ProjectMastersService(AppDbContext db) : IProjectMastersServ
         }
 
         await db.SaveChangesAsync(ct);
+        if (activityLogs is not null)
+        {
+            await activityLogs.LogAsync(
+                AuditModuleNames.Settings,
+                "Project Service Master",
+                entity.Id.ToString(),
+                $"{group.Name} / {department.Name} / {entity.Name}",
+                AuditActionNames.Created,
+                $"Created project service master '{entity.Name}' under {group.Name} -> {department.Name}.",
+                ct);
+        }
         return await LoadRowAsync(entity.Id, ct);
     }
 
@@ -129,6 +143,17 @@ public sealed class ProjectMastersService(AppDbContext db) : IProjectMastersServ
         catalog.UpdatedAtUtc = DateTime.UtcNow;
 
         await db.SaveChangesAsync(ct);
+        if (activityLogs is not null)
+        {
+            await activityLogs.LogAsync(
+                AuditModuleNames.Settings,
+                "Project Service Master",
+                catalog.Id.ToString(),
+                $"{group.Name} / {department.Name} / {catalog.Name}",
+                AuditActionNames.Updated,
+                $"Updated project service master '{catalog.Name}'.",
+                ct);
+        }
         return await LoadRowAsync(catalog.Id, ct);
     }
 
@@ -139,6 +164,17 @@ public sealed class ProjectMastersService(AppDbContext db) : IProjectMastersServ
         catalog.IsActive = false;
         db.ServiceCatalogs.Remove(catalog);
         await db.SaveChangesAsync(ct);
+        if (activityLogs is not null)
+        {
+            await activityLogs.LogAsync(
+                AuditModuleNames.Settings,
+                "Project Service Master",
+                catalog.Id.ToString(),
+                catalog.Name,
+                AuditActionNames.Deleted,
+                $"Deleted project service master '{catalog.Name}'.",
+                ct);
+        }
     }
 
     public async Task<ServiceGroupDto> CreateGroupAsync(string name, CancellationToken ct = default)
@@ -173,6 +209,10 @@ public sealed class ProjectMastersService(AppDbContext db) : IProjectMastersServ
         };
         db.ServiceGroups.Add(entity);
         await db.SaveChangesAsync(ct);
+        if (activityLogs is not null)
+        {
+            await activityLogs.LogAsync(AuditModuleNames.Settings, "Contract Type", entity.Id.ToString(), entity.Name, AuditActionNames.Created, $"Created contract type '{entity.Name}'.", ct);
+        }
         return new ServiceGroupDto(entity.Id, entity.Code, entity.Name, entity.SortOrder);
     }
 

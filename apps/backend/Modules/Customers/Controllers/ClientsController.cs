@@ -6,13 +6,18 @@ using PMS.API.Modules.Catalogs.Services;
 using PMS.API.Shared.Constants;
 using PMS.API.Modules.Customers.Services;
 using PMS.API.Modules.Customers.DTOs;
+using PMS.API.Shared.BulkImport;
 using PMS.API.Shared.Common.Wrappers;
 
 namespace PMS.API.Modules.Customers.Controllers;
 
 [ApiController]
 [Route("api/v1/clients")]
-public class ClientsController(IClientService clients, ICatalogService catalogs, IFileStorageService storage) : ControllerBase
+public class ClientsController(
+    IClientService clients,
+    IClientBulkImportService bulkImport,
+    ICatalogService catalogs,
+    IFileStorageService storage) : ControllerBase
 {
     [HttpGet]
     [RequireRbac("customers", RbacAccessType.View, "projects", "project-detail")]
@@ -40,6 +45,31 @@ public class ClientsController(IClientService clients, ICatalogService catalogs,
     {
         var code = await clients.GetNextClientCodeAsync(ct);
         return Ok(ApiResponse<string>.Ok(code));
+    }
+
+    [HttpGet("bulk/sample")]
+    [RequireRbac("customers", RbacAccessType.View)]
+    public async Task<IActionResult> BulkSample(CancellationToken ct)
+    {
+        var bytes = await bulkImport.BuildSampleAsync(ct);
+        return File(
+            bytes,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "customers-bulk-upload-sample.xlsx");
+    }
+
+    [HttpPost("bulk")]
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(BulkExcelHelper.MaxBytes)]
+    [RequireRbac("customers", RbacAccessType.Manage)]
+    public async Task<ActionResult<ApiResponse<BulkUploadResult>>> BulkUpload(
+        [FromForm] BulkUploadFileRequest request,
+        CancellationToken ct)
+    {
+        BulkExcelHelper.ValidateExcelFile(request?.File);
+        await using var stream = request!.File.OpenReadStream();
+        var result = await bulkImport.ImportAsync(stream, ct);
+        return Ok(ApiResponse<BulkUploadResult>.Ok(result));
     }
 
     [HttpGet("{id:guid}")]
@@ -79,6 +109,8 @@ public class ClientsController(IClientService clients, ICatalogService catalogs,
     /// <summary>Uploads the client's KYC document into the Documents/KYC folder and stores its reference.</summary>
     [HttpPost("{id:guid}/kyc")]
     [Consumes("multipart/form-data")]
+    [RequestSizeLimit(21 * 1024 * 1024)]
+    [RequestFormLimits(MultipartBodyLengthLimit = 21 * 1024 * 1024)]
     [RequireRbac("customer-detail", RbacAccessType.Manage, "customers")]
     public async Task<ActionResult<ApiResponse<ClientDto>>> UploadKyc(Guid id, IFormFile file, CancellationToken ct)
     {
@@ -140,6 +172,8 @@ public class ClientsController(IClientService clients, ICatalogService catalogs,
     /// <summary>Uploads a sub-venture's KYC document into Documents/KYC and stores its reference.</summary>
     [HttpPost("{clientId:guid}/subventures/{subVentureId:guid}/kyc")]
     [Consumes("multipart/form-data")]
+    [RequestSizeLimit(21 * 1024 * 1024)]
+    [RequestFormLimits(MultipartBodyLengthLimit = 21 * 1024 * 1024)]
     [RequireRbac("customer-detail", RbacAccessType.Manage, "customers")]
     public async Task<ActionResult<ApiResponse<ClientDto>>> UploadSubVentureKyc(Guid clientId, Guid subVentureId, IFormFile file, CancellationToken ct)
     {

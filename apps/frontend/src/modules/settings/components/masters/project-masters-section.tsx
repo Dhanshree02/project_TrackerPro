@@ -1032,7 +1032,7 @@ export function ProjectMastersSection({
                   id="master-price"
                   type="number"
                   min="0"
-                  step="500"
+                  step="any"
                   placeholder="50000"
                   value={unitPrice}
                   onChange={(e) => setUnitPrice(e.target.value)}
@@ -1607,7 +1607,7 @@ export function ProjectMastersSection({
                   id="new-service-price"
                   type="number"
                   min="0"
-                  step="500"
+                  step="any"
                   placeholder="50000"
                   value={newServicePrice}
                   onChange={(e) => setNewServicePrice(e.target.value)}
@@ -1781,7 +1781,7 @@ export function ProjectMastersSection({
                 <Input
                   type="number"
                   min="0"
-                  step="500"
+                  step="any"
                   value={editUnitPrice}
                   onChange={(e) => setEditUnitPrice(e.target.value)}
                   className="h-8 text-xs"

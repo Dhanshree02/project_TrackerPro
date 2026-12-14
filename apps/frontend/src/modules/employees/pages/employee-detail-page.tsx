@@ -711,7 +711,7 @@ export function EmployeeProfilePage() {
                 <Row label="Work Email ID" value={emp.email} />
                 <Row label="Contact Number" value={emp.phone ? `+91 ${emp.phone}` : "—"} />
                 <Row label="Alternate Contact" value={emp.altPhone ? `+91 ${emp.altPhone}` : "—"} />
-                <Row label="Current Address - City" value={emp.address} />
+                <Row label="Current address - Railway Station" value={emp.address} />
                 <Row label="Emergency Contact Name" value={emp.emergencyContactName} />
                 <Row label="Emergency Contact Number" value={emp.emergencyContact ? `+91 ${emp.emergencyContact}` : "—"} />
                 <Row label="Relation with Emergency Contact" value={emp.emergencyContactRelation} />

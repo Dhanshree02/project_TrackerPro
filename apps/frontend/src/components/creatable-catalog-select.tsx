@@ -25,6 +25,9 @@ export function SearchableSelect({
   options,
   value,
   onChange,
+  multiple = false,
+  values,
+  onMultiChange,
   placeholder = "Select…",
   searchPlaceholder,
   disabled,
@@ -46,6 +49,9 @@ export function SearchableSelect({
   options: Array<string | SearchableSelectOption>;
   value?: string;
   onChange?: (value: string) => void;
+  multiple?: boolean;
+  values?: string[];
+  onMultiChange?: (values: string[]) => void;
   placeholder?: string;
   searchPlaceholder?: string;
   disabled?: boolean;
@@ -67,10 +73,13 @@ export function SearchableSelect({
   const [search, setSearch] = useState("");
   const [isCreating, setIsCreating] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
-  const buttonRef = useRef<HTMLButtonElement>(null);
+  const triggerRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [menuStyle, setMenuStyle] = useState<CSSProperties>({});
+
+  const selectedValues = useMemo(() => (multiple ? (values ?? []) : []), [multiple, values]);
+  const hasSelection = multiple ? selectedValues.length > 0 : Boolean(value);
 
   const computeMenuStyle = (el: HTMLElement): CSSProperties => {
     const rect = el.getBoundingClientRect();
@@ -136,7 +145,7 @@ export function SearchableSelect({
   useEffect(() => {
     if (!isOpen) return;
     const placeMenu = () => {
-      const el = buttonRef.current;
+      const el = triggerRef.current;
       if (!el) return;
       setMenuStyle(computeMenuStyle(el));
     };
@@ -154,9 +163,19 @@ export function SearchableSelect({
       window.removeEventListener("scroll", placeMenu, true);
       if (focusTimer) clearTimeout(focusTimer);
     };
-  }, [isOpen, showSearch, menuZIndex, menuMinWidth]);
+  }, [isOpen, showSearch, menuZIndex, menuMinWidth, selectedValues.length]);
 
   const handleSelect = (val: string) => {
+    if (multiple) {
+      const exists = selectedValues.some((v) => v.toLowerCase() === val.toLowerCase());
+      const next = exists
+        ? selectedValues.filter((v) => v.toLowerCase() !== val.toLowerCase())
+        : [...selectedValues, val];
+      onMultiChange?.(next);
+      setSearch("");
+      onSearchChange?.("");
+      return;
+    }
     onChange?.(val);
     setIsOpen(false);
     setSearch("");
@@ -190,65 +209,161 @@ export function SearchableSelect({
         </span>
       ) : null}
 
-      <div className="relative">
-        <button
-          ref={buttonRef}
-          id={id}
-          type="button"
-          disabled={disabled}
-          onClick={() => {
-            if (disabled) return;
-            const el = buttonRef.current;
-            if (el) {
-              setMenuStyle(computeMenuStyle(el));
-            }
-            setIsOpen((prev) => !prev);
-          }}
-          className={cn(
-            FORM_CONTROL_CLS,
-            "flex w-full items-center justify-between gap-2 text-left text-xs font-normal transition-all select-none",
-            value
-              ? "border-blue-500/50 bg-blue-500/5 font-medium text-foreground"
-              : "border-input text-muted-foreground",
-            disabled && "cursor-not-allowed opacity-60 bg-muted/40",
-            isOpen && !error && "border-primary ring-2 ring-primary/20",
-            error && "!border-destructive ring-2 ring-destructive/20",
-            buttonClassName,
-          )}
-          aria-haspopup="listbox"
-          aria-expanded={isOpen}
-          aria-invalid={Boolean(error)}
-        >
-          <span className="min-w-0 truncate">
-            {selectedOption
-              ? selectedOption.label
-              : disabled
-                ? disabledHint ?? placeholder
-                : value || placeholder}
-          </span>
-          <div className="flex shrink-0 items-center gap-1">
-            {value && !disabled && (clearable ?? true) && (
-              <span
-                role="button"
-                tabIndex={0}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onChange?.("");
-                }}
-                className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
-                title="Clear selection"
-              >
-                <X className="h-3 w-3" />
+      <div className="relative" ref={triggerRef}>
+        {multiple ? (
+          <div
+            id={id}
+            role="combobox"
+            tabIndex={disabled ? -1 : 0}
+            aria-disabled={disabled}
+            aria-haspopup="listbox"
+            aria-expanded={isOpen}
+            aria-invalid={Boolean(error)}
+            onClick={() => {
+              if (disabled) return;
+              const el = triggerRef.current;
+              if (el) setMenuStyle(computeMenuStyle(el));
+              setIsOpen((prev) => !prev);
+            }}
+            onKeyDown={(e) => {
+              if (disabled) return;
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                const el = triggerRef.current;
+                if (el) setMenuStyle(computeMenuStyle(el));
+                setIsOpen((prev) => !prev);
+              }
+            }}
+            className={cn(
+              FORM_CONTROL_CLS,
+              "flex w-full cursor-pointer items-center justify-between gap-2 text-left text-xs font-normal transition-all select-none",
+              hasSelection
+                ? "h-auto min-h-9 py-1 border-blue-500/50 bg-blue-500/5 font-medium text-foreground"
+                : "border-input text-muted-foreground",
+              disabled && "cursor-not-allowed opacity-60 bg-muted/40",
+              isOpen && !error && "border-primary ring-2 ring-primary/20",
+              error && "!border-destructive ring-2 ring-destructive/20",
+              buttonClassName,
+            )}
+          >
+            {selectedValues.length > 0 ? (
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+                {selectedValues.map((item) => {
+                  const opt = normalizedOptions.find(
+                    (o) => o.value.toLowerCase() === item.toLowerCase(),
+                  );
+                  const chipLabel = opt?.label ?? item;
+                  return (
+                    <span
+                      key={item}
+                      className="inline-flex max-w-full items-center gap-1 rounded bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary border border-primary/20"
+                    >
+                      <span className="truncate">{chipLabel}</span>
+                      {!disabled && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onMultiChange?.(
+                              selectedValues.filter((v) => v.toLowerCase() !== item.toLowerCase()),
+                            );
+                          }}
+                          className="rounded-sm text-primary/70 hover:text-destructive"
+                          title={`Remove ${chipLabel}`}
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      )}
+                    </span>
+                  );
+                })}
+              </div>
+            ) : (
+              <span className="min-w-0 truncate">
+                {disabled ? disabledHint ?? placeholder : placeholder}
               </span>
             )}
-            <ChevronDown
-              className={cn(
-                "h-3.5 w-3.5 text-muted-foreground transition-transform duration-200",
-                isOpen && "rotate-180",
+            <div className="flex shrink-0 items-center gap-1">
+              {hasSelection && !disabled && (clearable ?? true) && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onMultiChange?.([]);
+                  }}
+                  className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                  title="Clear selection"
+                >
+                  <X className="h-3 w-3" />
+                </button>
               )}
-            />
+              <ChevronDown
+                className={cn(
+                  "h-3.5 w-3.5 text-muted-foreground transition-transform duration-200",
+                  isOpen && "rotate-180",
+                )}
+              />
+            </div>
           </div>
-        </button>
+        ) : (
+          <button
+            id={id}
+            type="button"
+            disabled={disabled}
+            onClick={() => {
+              if (disabled) return;
+              const el = triggerRef.current;
+              if (el) {
+                setMenuStyle(computeMenuStyle(el));
+              }
+              setIsOpen((prev) => !prev);
+            }}
+            className={cn(
+              FORM_CONTROL_CLS,
+              "flex w-full items-center justify-between gap-2 text-left text-xs font-normal transition-all select-none",
+              value
+                ? "border-blue-500/50 bg-blue-500/5 font-medium text-foreground"
+                : "border-input text-muted-foreground",
+              disabled && "cursor-not-allowed opacity-60 bg-muted/40",
+              isOpen && !error && "border-primary ring-2 ring-primary/20",
+              error && "!border-destructive ring-2 ring-destructive/20",
+              buttonClassName,
+            )}
+            aria-haspopup="listbox"
+            aria-expanded={isOpen}
+            aria-invalid={Boolean(error)}
+          >
+            <span className="min-w-0 truncate">
+              {selectedOption
+                ? selectedOption.label
+                : disabled
+                  ? disabledHint ?? placeholder
+                  : value || placeholder}
+            </span>
+            <div className="flex shrink-0 items-center gap-1">
+              {value && !disabled && (clearable ?? true) && (
+                <span
+                  role="button"
+                  tabIndex={0}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onChange?.("");
+                  }}
+                  className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                  title="Clear selection"
+                >
+                  <X className="h-3 w-3" />
+                </span>
+              )}
+              <ChevronDown
+                className={cn(
+                  "h-3.5 w-3.5 text-muted-foreground transition-transform duration-200",
+                  isOpen && "rotate-180",
+                )}
+              />
+            </div>
+          </button>
+        )}
 
         {isOpen && !disabled &&
           createPortal(
@@ -304,7 +419,9 @@ export function SearchableSelect({
             <div className="flex-1 overflow-y-auto overscroll-contain p-1 text-xs">
               {filteredOptions.length > 0 ? (
                 filteredOptions.map((opt) => {
-                  const isSelected = opt.value === value;
+                  const isSelected = multiple
+                    ? selectedValues.some((v) => v.toLowerCase() === opt.value.toLowerCase())
+                    : opt.value === value;
                   return (
                     <button
                       key={opt.value}

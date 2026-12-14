@@ -24,10 +24,13 @@ import {
   Users,
   Briefcase,
   ShieldCheck,
+  History,
 } from "lucide-react";
 import { toast } from "sonner";
 import { format } from "date-fns";
 import { AppShell } from "@/components/app-shell";
+import { BulkUploadModal } from "@/components/bulk-upload-modal";
+import { ModuleActivityLogsModal } from "@/components/module-activity-logs";
 import { usePermissions } from "@/lib/permissions";
 import { useRoleContext } from "@/lib/role-context";
 import { type Client, type ClientSubVenture, type Project } from "@/lib/domain-models";
@@ -43,6 +46,8 @@ import {
   fetchNextClientCode,
   registerClientCode,
   getSubVentureKycUrl,
+  KYC_FILE_ACCEPT,
+  validateKycDocumentFile,
   type CreateClientInput,
 } from "@/modules/customers/api/clients";
 import { fetchCities, fetchContactDesignations, fetchContactTypes, fetchCountries, fetchIndustries, fetchScreenOptions, screenOptionNames, type CatalogOption, type CityCatalogOption } from "@/lib/api/catalogs";
@@ -236,7 +241,7 @@ function SortableTh<T extends string>({
 
 export function CustomersListPage() {
   const { years } = useFinancialYear();
-  const { isAdmin, isDhanshree, can, assignedProjects } = useRoleContext();
+  const { isAdmin, isAdminLogin, isDhanshree, can, assignedProjects } = useRoleContext();
   const navigate = useNavigate();
   const [view, setViewState] = useState<"card" | "list">(() => {
     if (typeof window !== "undefined") {
@@ -259,6 +264,7 @@ export function CustomersListPage() {
   const [sortDir, setSortDir] = useState<SortDir>("asc");
   const [openId, setOpenId] = useState<string | null>(null);
   const [openNew, setOpenNew] = useState(false);
+  const [activityLogsOpen, setActivityLogsOpen] = useState(false);
 
   // Live data from the TrackerPro API. The customer list and project counts are Postgres-only —
   // strictly from PostgreSQL API. While loading (or if the backend is unreachable)
@@ -457,6 +463,16 @@ export function CustomersListPage() {
           />
         </div>
         <div className="ml-auto flex items-center gap-2.5">
+          {isAdminLogin && (
+            <button
+              type="button"
+              onClick={() => setActivityLogsOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium hover:bg-accent cursor-pointer"
+            >
+              <History className="h-3.5 w-3.5" />
+              Activity Logs
+            </button>
+          )}
           <SegmentedControl
             size="sm"
             value={view}
@@ -466,6 +482,18 @@ export function CustomersListPage() {
               { value: "list", label: <><List className="h-3.5 w-3.5" /> List</> },
             ]}
           />
+          {canCreateClient && (
+            <BulkUploadModal
+              triggerLabel="Bulk Upload"
+              title="Bulk Upload Customers"
+              description="Onboard multiple TK Customers and Sub-Ventures at once. Validation is strict all-or-nothing."
+              samplePath="/api/v1/clients/bulk/sample"
+              sampleFileName="customers-bulk-upload-sample.xlsx"
+              uploadPath="/api/v1/clients/bulk"
+              itemNoun="customer"
+              onImported={() => refreshApiClients()}
+            />
+          )}
           {canCreateClient && (
             <button
               onClick={() => setOpenNew(true)}
@@ -1047,6 +1075,15 @@ export function CustomersListPage() {
           }}
         />
       )}
+      {isAdminLogin && (
+        <ModuleActivityLogsModal
+          open={activityLogsOpen}
+          onOpenChange={setActivityLogsOpen}
+          module="customers"
+          title="Customers Activity Logs"
+          subtitle="Audit trail of customer and sub-venture create, update, and delete actions."
+        />
+      )}
     </AppShell>
   );
 }
@@ -1120,11 +1157,13 @@ export function NewClientModal({
   onClose,
   onCreated,
   editing = null,
+  preselectedCustomer = null,
 }: {
   apiClients: Client[] | null;
   onClose: () => void;
-  onCreated: () => void;
+  onCreated: (result?: { clientId?: string; subVentureName?: string }) => void;
   editing?: CustomerEditTarget | null;
+  preselectedCustomer?: Client | null;
 }) {
   const { user } = useRoleContext();
   const [step, setStep] = useState(1);
@@ -1133,6 +1172,9 @@ export function NewClientModal({
   const editClient = editing?.client;
   const editSv = editClient?.subVentures?.find((sv) => sv.id === editing?.subVentureId);
   const isEdit = Boolean(editClient);
+  const lockedCustomer = isEdit ? null : preselectedCustomer;
+  const isSubVentureFromProfile = Boolean(lockedCustomer);
+  const prefillClient = editClient ?? lockedCustomer;
   const existingKycName =
     (editSv?.kycDocumentName || "").trim() ||
     (editSv?.kycDocumentPath ? editSv.kycDocumentPath.split(/[/\\]/).pop() || "" : "");
@@ -1143,10 +1185,10 @@ export function NewClientModal({
 
   // ── TK Customer search state — API-backed clients only ──
   const existingClients = useMemo(() => apiClients ?? [], [apiClients]);
-  const [tkSearch, setTkSearch] = useState(editClient?.name ?? "");
+  const [tkSearch, setTkSearch] = useState(prefillClient?.name ?? "");
   const [tkDropOpen, setTkDropOpen] = useState(false);
   const [selectedExisting, setSelectedExisting] = useState<(typeof existingClients)[0] | null>(
-    null,
+    lockedCustomer,
   );
 
   // ── Sub-venture search state (only when existing client selected) ──
@@ -1185,27 +1227,31 @@ export function NewClientModal({
   }, [apiClients]);
 
   const [s, setS] = useState<NewClientState>(() => ({
-    clientName: editClient?.name ?? "",
+    clientName: prefillClient?.name ?? "",
     subVentureName: editSv?.name ?? "",
-    customerId: editClient ? (editClient.clientCode || formatCustomerId(editClient.id)) : computeNextCode(),
-    engagementManager: editClient?.engagementManager ?? "",
-    salesManager: editClient?.salesManager ?? "",
-    phoneNumber: (editClient?.groupSpocContact || editClient?.contactPhone || "").replace(/\D/g, ""),
-    groupSpocName: editClient?.groupSpocName || editClient?.contactName || "",
-    billingMedium: editClient?.billingMedium ?? "",
-    city: editClient?.city ?? "",
-    country: editClient?.country ?? "",
-    industry: editClient?.industry ?? "",
-    businessType: editClient?.businessType ?? "",
+    customerId: prefillClient
+      ? (prefillClient.clientCode || formatCustomerId(prefillClient.id))
+      : computeNextCode(),
+    engagementManager: prefillClient?.engagementManager ?? "",
+    salesManager: prefillClient?.salesManager ?? "",
+    phoneNumber: (prefillClient?.groupSpocContact || prefillClient?.contactPhone || "").replace(/\D/g, ""),
+    groupSpocName: prefillClient?.groupSpocName || prefillClient?.contactName || "",
+    billingMedium: prefillClient?.billingMedium ?? "",
+    city: prefillClient?.city ?? "",
+    country: prefillClient?.country ?? "",
+    industry: prefillClient?.industry ?? "",
+    businessType: prefillClient?.businessType ?? "",
     createdAt: editClient?.customerSince ? `${editClient.customerSince}T00:00:00` : new Date().toISOString(),
-    createdBy: editClient?.createdByName || user?.name || "Unknown",
+    createdBy: (isEdit ? editClient?.createdByName : undefined) || user?.name || "Unknown",
     kycFile: null,
-    contacts: editClient ? contactEntriesForEdit(editClient, editing?.subVentureId) : [blankContact()],
+    contacts: editClient
+      ? contactEntriesForEdit(editClient, editing?.subVentureId)
+      : [blankContact(lockedCustomer?.country ?? "")],
     notes: editSv?.notes ?? "",
   }));
 
   useEffect(() => {
-    if (isEdit) return;
+    if (isEdit || isSubVentureFromProfile) return;
     let cancelled = false;
     void fetchNextClientCode().then((code) => {
       if (!cancelled && code && !selectedExisting) {
@@ -1215,7 +1261,7 @@ export function NewClientModal({
     return () => {
       cancelled = true;
     };
-  }, [selectedExisting]);
+  }, [selectedExisting, isEdit, isSubVentureFromProfile]);
   const [previewKyc, setPreviewKyc] = useState(false);
   const { pool: emPool, loading: emLoading } = useEngagementManagers();
   const emOptions = useMemo(() => {
@@ -1410,7 +1456,7 @@ export function NewClientModal({
     setS((p) => ({
       ...p,
       clientName: c.name,
-      customerId: formatCustomerId(c.id),
+      customerId: c.clientCode || formatCustomerId(c.id),
       engagementManager: c.engagementManager || "",
       salesManager: c.salesManager || "",
       phoneNumber: c.groupSpocContact || c.contactPhone || p.phoneNumber,
@@ -1528,6 +1574,10 @@ export function NewClientModal({
       if (!c.designation.trim()) return `Designation${n} is required`;
     }
     if (!s.kycFile && !(isEdit && editSv?.kycDocumentPath)) return "KYC Document is required";
+    if (s.kycFile) {
+      const kycErr = validateKycDocumentFile(s.kycFile);
+      if (kycErr) return kycErr;
+    }
     return null;
   };
 
@@ -1729,17 +1779,25 @@ export function NewClientModal({
 
       // ── Existing TK customer → add a sub-venture ──
       if (selectedExisting) {
-
+        const addedSubVentureName = s.subVentureName.trim();
         const isApiClient = apiClients?.some((c) => c.id === selectedExisting.id) ?? false;
         if (isApiClient) {
           try {
+            const existingSubVentures: ClientSubVenture[] = (selectedExisting.subVentures ?? []).map((sv) => ({
+              id: sv.id,
+              name: sv.name,
+              contacts: sv.contacts,
+              notes: sv.notes,
+              kycDocumentName: sv.kycDocumentName,
+            }));
             const updated = await updateClient(selectedExisting.id, {
               ...managerPatch,
               ...(s.billingMedium.trim() ? { billingMedium: s.billingMedium.trim() } : {}),
+              contacts: selectedExisting.contacts,
               subVentures: [
-                ...(selectedExisting.subVentures ?? []),
+                ...existingSubVentures,
                 {
-                  name: s.subVentureName.trim(),
+                  name: addedSubVentureName,
                   contacts: store.contacts ?? [],
                   notes: s.notes?.trim() || undefined,
                 },
@@ -1747,7 +1805,7 @@ export function NewClientModal({
             });
             // KYC is per sub-venture — attach it to the sub-venture just added.
             if (s.kycFile) {
-              const svName = s.subVentureName.trim().toLowerCase();
+              const svName = addedSubVentureName.toLowerCase();
               const targetSv = updated.subVentures?.find(
                 (sv) => sv.name.trim().toLowerCase() === svName,
               );
@@ -1764,7 +1822,7 @@ export function NewClientModal({
             toast.success("Sub-venture added", {
               description: `${s.subVentureName} added under ${selectedExisting.name} in the database.`,
             });
-            onCreated();
+            onCreated({ clientId: selectedExisting.id, subVentureName: addedSubVentureName });
             return;
           } catch (err) {
             if (isSessionError(err)) {
@@ -1775,20 +1833,20 @@ export function NewClientModal({
               toast.error(err.message || "Failed to save the sub-venture.");
               return;
             }
-            dhStore.addSubVenture(selectedExisting.id, s.subVentureName.trim(), store.contacts, s.notes);
+            dhStore.addSubVenture(selectedExisting.id, addedSubVentureName, store.contacts, s.notes);
             toast.warning("Backend unreachable — sub-venture saved locally", {
               description: `${s.subVentureName} added under ${selectedExisting.name} in your local directory.`,
             });
-            onCreated();
+            onCreated({ clientId: selectedExisting.id, subVentureName: addedSubVentureName });
             return;
           }
         }
 
-        dhStore.addSubVenture(selectedExisting.id, s.subVentureName.trim(), store.contacts, s.notes);
+        dhStore.addSubVenture(selectedExisting.id, addedSubVentureName, store.contacts, s.notes);
         toast.success("Sub-venture added", {
           description: `${s.subVentureName} added under ${selectedExisting.name}.`,
         });
-        onCreated();
+        onCreated({ clientId: selectedExisting.id, subVentureName: addedSubVentureName });
         return;
       }
 
@@ -1890,14 +1948,21 @@ export function NewClientModal({
             <div className="relative">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
               <input
-                className="h-9 w-full rounded-md border border-input bg-card pl-8 pr-8 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className={cn(
+                  isSubVentureFromProfile
+                    ? `${readOnlyCls} pl-8 pr-3`
+                    : "h-9 w-full rounded-md border border-input bg-card pl-8 pr-8 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                )}
                 placeholder="Search existing TK customers or type a new name…"
                 maxLength={FIELD_MAX.clientName}
                 value={tkSearch}
+                readOnly={isSubVentureFromProfile}
+                title={isSubVentureFromProfile ? "Client name is locked to this customer profile" : undefined}
                 onFocus={() => {
-                  if (!isEdit) setTkDropOpen(true);
+                  if (!isEdit && !isSubVentureFromProfile) setTkDropOpen(true);
                 }}
                 onChange={(e) => {
+                  if (isSubVentureFromProfile) return;
                   const filtered = e.target.value.replace(/[^a-zA-Z\s-']/g, "").slice(0, FIELD_MAX.clientName);
                   setTkSearch(filtered);
                   if (isEdit) {
@@ -1913,7 +1978,7 @@ export function NewClientModal({
                 }}
                 onBlur={() => setTimeout(() => setTkDropOpen(false), 150)}
               />
-              {tkSearch.trim() && (
+              {tkSearch.trim() && !isSubVentureFromProfile && (
                 <button
                   type="button"
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
@@ -1927,7 +1992,7 @@ export function NewClientModal({
                   <X className="h-3.5 w-3.5" />
                 </button>
               )}
-              {tkDropOpen && !isEdit && (
+              {tkDropOpen && !isEdit && !isSubVentureFromProfile && (
                 <div
                   className="absolute left-0 right-0 top-full z-50 mt-1 max-h-56 overflow-y-auto overscroll-contain rounded-md border border-border bg-popover shadow-lg"
                   onMouseDown={(e) => e.preventDefault()}
@@ -1996,7 +2061,7 @@ export function NewClientModal({
           {selectedExisting && (
             <div className="rounded-lg border border-info/30 bg-info/5 px-3 py-2.5 text-xs space-y-1">
               <p className="font-semibold text-foreground">{selectedExisting.name}</p>
-              <p className="text-muted-foreground">ID: {formatCustomerId(selectedExisting.id)}</p>
+              <p className="text-muted-foreground">ID: {selectedExisting.clientCode || formatCustomerId(selectedExisting.id)}</p>
             </div>
           )}
 
@@ -2122,22 +2187,50 @@ export function NewClientModal({
           <div className="grid gap-3 sm:grid-cols-2">
             {selectedExisting ? (
               <>
-                <Field label="Engagement Manager" required>
-                  <input
-                    className={readOnlyCls}
-                    value={s.engagementManager || selectedExisting.engagementManager || "—"}
-                    readOnly
-                    title="Engagement Manager from customer profile"
+                {selectedExisting.engagementManager ? (
+                  <Field label="Engagement Manager" required>
+                    <input
+                      className={readOnlyCls}
+                      value={s.engagementManager || selectedExisting.engagementManager}
+                      readOnly
+                      title="Engagement Manager from customer profile"
+                    />
+                  </Field>
+                ) : (
+                  <SearchableSelect
+                    label="Engagement Manager"
+                    required
+                    placeholder={emLoading ? "Loading engagement managers…" : "Select engagement manager…"}
+                    searchPlaceholder="Search by name, email, or code…"
+                    disabled={emLoading}
+                    disabledHint="Loading engagement managers…"
+                    options={emOptions}
+                    value={s.engagementManager}
+                    onChange={(name) => u("engagementManager", name)}
                   />
-                </Field>
-                <Field label="Sales Manager" required>
-                  <input
-                    className={readOnlyCls}
-                    value={s.salesManager || selectedExisting.salesManager || "—"}
-                    readOnly
-                    title="Sales Manager from customer profile"
+                )}
+                {selectedExisting.salesManager ? (
+                  <Field label="Sales Manager" required>
+                    <input
+                      className={readOnlyCls}
+                      value={s.salesManager || selectedExisting.salesManager}
+                      readOnly
+                      title="Sales Manager from customer profile"
+                    />
+                  </Field>
+                ) : (
+                  <SearchableSelect
+                    label="Sales Manager"
+                    required
+                    placeholder={smLoading ? "Loading sales managers…" : "Select sales manager…"}
+                    searchPlaceholder="Search by name, email, or code…"
+                    disabled={smLoading}
+                    disabledHint="Loading sales managers…"
+                    options={smOptions}
+                    value={s.salesManager}
+                    onChange={(name) => u("salesManager", name)}
                   />
-                </Field>
+                )}
               </>
             ) : (
               <>
@@ -2284,7 +2377,7 @@ export function NewClientModal({
           {selectedExisting && (
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Customer ID">
-                <input className={cn(readOnlyCls, "font-mono font-semibold text-primary")} value={formatCustomerId(selectedExisting.id)} readOnly />
+                <input className={cn(readOnlyCls, "font-mono font-semibold text-primary")} value={selectedExisting.clientCode || formatCustomerId(selectedExisting.id)} readOnly />
               </Field>
               <Field label="Billing Medium" required>
                 {selectedExisting.billingMedium ? (
@@ -2487,9 +2580,20 @@ export function NewClientModal({
                       Replace
                       <input
                         type="file"
-                        accept="*/*"
+                        accept={KYC_FILE_ACCEPT}
                         className="absolute inset-0 cursor-pointer opacity-0"
-                        onChange={(e) => setS((p) => ({ ...p, kycFile: e.target.files?.[0] ?? null }))}
+                        onChange={(e) => {
+                          const picked = e.target.files?.[0] ?? null;
+                          if (picked) {
+                            const err = validateKycDocumentFile(picked);
+                            if (err) {
+                              toast.error(err);
+                              e.target.value = "";
+                              return;
+                            }
+                          }
+                          setS((p) => ({ ...p, kycFile: picked }));
+                        }}
                       />
                     </label>
                     {s.kycFile && (
@@ -2507,21 +2611,32 @@ export function NewClientModal({
                   <label className="flex h-9 w-full cursor-pointer items-center gap-2 rounded-md border border-dashed border-input bg-card px-3 text-sm transition-colors hover:bg-accent">
                     <input
                       type="file"
-                      accept="*/*"
+                      accept={KYC_FILE_ACCEPT}
                       className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                      onChange={(e) => setS((p) => ({ ...p, kycFile: e.target.files?.[0] ?? null }))}
+                      onChange={(e) => {
+                        const picked = e.target.files?.[0] ?? null;
+                        if (picked) {
+                          const err = validateKycDocumentFile(picked);
+                          if (err) {
+                            toast.error(err);
+                            e.target.value = "";
+                            return;
+                          }
+                        }
+                        setS((p) => ({ ...p, kycFile: picked }));
+                      }}
                     />
                     <span className="text-muted-foreground">📎</span>
                     <span className="text-xs text-muted-foreground">
-                      Click to attach KYC document — any format accepted
+                      Click to attach KYC document — PDF, image, Word, etc. (Max 20 MB, Excel not allowed)
                     </span>
                   </label>
                 )}
               </div>
               <p className="mt-1 text-[11px] text-muted-foreground">
                 {existingKycName && !s.kycFile
-                  ? "Already saved for this sub-venture. Replace only if you want a different file."
-                  : "Required · PDF, image, Word, or any other format"}
+                  ? "Already saved for this sub-venture. Replace only if you want a different file (Max 20 MB)."
+                  : "Required · PDF, image, or Word document · Max 20 MB (Excel files are not allowed)"}
               </p>
             </Field>
           </div>
@@ -2554,7 +2669,7 @@ export function NewClientModal({
               label="Customer ID"
               v={
                 selectedExisting
-                  ? formatCustomerId(selectedExisting.id)
+                  ? (selectedExisting.clientCode || formatCustomerId(selectedExisting.id))
                   : s.customerId
               }
             />

@@ -7,6 +7,7 @@ import {
   buildEmployeeUniquenessIndex,
   csvToList,
   digitsOnly,
+  filterDesignationOptionsForDepartment,
   formatBytes,
   isValidAadhaar,
   isValidIfsc,
@@ -75,30 +76,30 @@ describe("Onboarding Form Validation & Exception Handling", () => {
       ).toBeUndefined();
     });
 
-    it("should require Current Address - City", () => {
+    it("should require Current address - Railway Station", () => {
       setLiveAddressCities([{ value: "Andheri (Western Line)", label: "Andheri", subLabel: "Western Line", line: "Western Line" }]);
       try {
         expect(validateOnboardField("address", { ...EMPTY_ONBOARD, address: "" })).toBe(
-          "Current Address - City is required",
+          "Current address - Railway Station is required",
         );
         expect(
           validateOnboardField("address", { ...EMPTY_ONBOARD, address: "Andheri (Western Line)" }),
         ).toBeUndefined();
         expect(
           validateOnboardField("address", { ...EMPTY_ONBOARD, address: "101, Suvidha Square, Andheri" }),
-        ).toBe("Select a city from the list");
+        ).toBe("Select a railway station from the list");
       } finally {
         setLiveAddressCities(null);
       }
     });
 
-    it("should accept a city added to the address-city master", () => {
+    it("should accept a railway station added to the address-city master", () => {
       setLiveAddressCities([{ value: "Pune", label: "Pune", subLabel: "", line: "" }]);
       try {
         expect(validateOnboardField("address", { ...EMPTY_ONBOARD, address: "Pune" })).toBeUndefined();
         expect(
           validateOnboardField("address", { ...EMPTY_ONBOARD, address: "Andheri (Western Line)" }),
-        ).toBe("Select a city from the list");
+        ).toBe("Select a railway station from the list");
       } finally {
         setLiveAddressCities(null);
       }
@@ -126,6 +127,30 @@ describe("Onboarding Form Validation & Exception Handling", () => {
       ).toBeUndefined();
     });
 
+    it("should reject emergency contact number matching Phone (Personal)", () => {
+      expect(
+        validateOnboardField("emergencyContact", {
+          ...EMPTY_ONBOARD,
+          phone: "9876543210",
+          emergencyContact: "9876543210",
+        }),
+      ).toBe("Phone (Personal) and Emergency Contact Number should be different");
+      expect(
+        validateOnboardField("emergencyContact", {
+          ...EMPTY_ONBOARD,
+          phone: "9876543210",
+          emergencyContact: "+91 9876543210",
+        }),
+      ).toBe("Phone (Personal) and Emergency Contact Number should be different");
+      expect(
+        validateOnboardField("emergencyContact", {
+          ...EMPTY_ONBOARD,
+          phone: "9876543210",
+          emergencyContact: "9876543211",
+        }),
+      ).toBeUndefined();
+    });
+
     it("should require relation with emergency contact", () => {
       expect(
         validateOnboardField("emergencyContactRelation", { ...EMPTY_ONBOARD, emergencyContactRelation: "" }),
@@ -150,10 +175,51 @@ describe("Onboarding Form Validation & Exception Handling", () => {
       expect(validateOnboardField("reportingManagerId", { ...EMPTY_ONBOARD, reportingManagerId: "" })).toBe(
         "Reporting manager is required",
       );
+      expect(
+        validateOnboardField(
+          "reportingManagerId",
+          { ...EMPTY_ONBOARD, reportingManagerId: "" },
+          [],
+          { requiresReportingManager: false },
+        ),
+      ).toBeUndefined();
+      expect(
+        validateOnboardField(
+          "reportingManagerId",
+          { ...EMPTY_ONBOARD, reportingManagerId: "mgr-invalid" },
+          [],
+          { requiresReportingManager: true, eligibleManagerIds: ["mgr-1", "mgr-2"] },
+        ),
+      ).toBe("Selected reporting manager is not eligible for the selected department, designation, and sub-department");
+      expect(
+        validateOnboardField(
+          "reportingManagerId",
+          { ...EMPTY_ONBOARD, reportingManagerId: "mgr-1" },
+          [],
+          { requiresReportingManager: true, eligibleManagerIds: ["mgr-1", "mgr-2"] },
+        ),
+      ).toBeUndefined();
       expect(validateOnboardField("workLocation", { ...EMPTY_ONBOARD, workLocation: "" })).toBe(
         "Work location is required",
       );
       expect(validateOnboardField("officeBranch", { ...EMPTY_ONBOARD, officeBranch: "" })).toBeUndefined();
+    });
+
+    it("excludes Intern from Designation options when Department is Core", () => {
+      const sample = [
+        { id: "1", name: "Director and Chief Executive Officer" },
+        { id: "2", name: "Intern" },
+        { id: "3", name: "Director and Chief Technology Officer" },
+      ];
+      expect(filterDesignationOptionsForDepartment(sample, "Core").map((d) => d.name)).toEqual([
+        "Director and Chief Executive Officer",
+        "Director and Chief Technology Officer",
+      ]);
+      expect(filterDesignationOptionsForDepartment(sample, "Services - Testing").map((d) => d.name)).toEqual([
+        "Director and Chief Executive Officer",
+        "Intern",
+        "Director and Chief Technology Officer",
+      ]);
     });
 
     it("requires Location when work location is Onsite", () => {
@@ -377,7 +443,7 @@ describe("Onboarding Form Validation & Exception Handling", () => {
       ).toBeUndefined();
     });
 
-    it("should validate post graduation passing year cannot be lower than graduation passing year", () => {
+    it("should validate post graduation passing year must be greater than graduation passing year", () => {
       expect(
         validateOnboardField("postGradYear", {
           ...EMPTY_ONBOARD,
@@ -385,7 +451,7 @@ describe("Onboarding Form Validation & Exception Handling", () => {
           postGradDegree: "MBA",
           postGradYear: "2020",
         }),
-      ).toBe("Post graduation passing year cannot be lower than graduation passing year");
+      ).toBe("Post graduation passing year must be greater than graduation passing year");
 
       expect(
         validateOnboardField("postGradYear", {
@@ -394,7 +460,7 @@ describe("Onboarding Form Validation & Exception Handling", () => {
           postGradDegree: "MBA",
           postGradYear: "2022",
         }),
-      ).toBeUndefined();
+      ).toBe("Post graduation passing year must be greater than graduation passing year");
 
       expect(
         validateOnboardField("postGradYear", {

@@ -19,6 +19,8 @@ interface RoleContextValue {
   setRolePermissions: (role: Role, perms: string[]) => void;
   resetRolePermissions: (role: Role) => void;
   isAdmin: boolean;
+  /** True only when signed in with the Admin role. */
+  isAdminLogin: boolean;
   isItAdmin: boolean;
   isPMO: boolean;
   isHOD: boolean;
@@ -218,6 +220,11 @@ export function RoleProvider({ children }: { children: ReactNode }) {
     backendRole?.toLowerCase() === "admin" ||
     backendRole?.toLowerCase() === "dhanshree";
 
+  const isAdminLogin =
+    !!authUser &&
+    status === "authed" &&
+    backendRole.trim().toLowerCase() === "admin";
+
   const isBO =
     !!authUser &&
     status === "authed" &&
@@ -415,6 +422,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
         setRolePermissions,
         resetRolePermissions,
         isAdmin,
+        isAdminLogin,
         isItAdmin,
         isPMO,
         isHOD,

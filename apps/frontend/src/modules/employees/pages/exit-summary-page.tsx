@@ -37,20 +37,6 @@ function formatDate(value?: string | null): string {
   return formatDateDMY(value);
 }
 
-function currentQuarter(now = new Date()) {
-  const q = Math.floor(now.getMonth() / 3) + 1;
-  const start = new Date(now.getFullYear(), (q - 1) * 3, 1);
-  const end = new Date(now.getFullYear(), q * 3, 0, 23, 59, 59, 999);
-  return { q, start, end, label: `Q${q}` };
-}
-
-function exitEventDate(e: ApiExitedEmployee): Date | null {
-  const raw = e.lastWorkingDay || e.exitedAtUtc;
-  if (!raw) return null;
-  const d = new Date(raw);
-  return Number.isNaN(d.getTime()) ? null : d;
-}
-
 function exitFallsInPeriod(
   exit: ApiExitedEmployee,
   period: "all" | "this-month" | "last-3-months" | "this-year",
@@ -336,22 +322,6 @@ export function ExitSummaryPage() {
     [exits, q, deptFilter, typeFilter, datePeriodFilter, now, years],
   );
 
-  const quarter = useMemo(() => currentQuarter(), []);
-  const quarterExits = useMemo(
-    () =>
-      exits.filter((e) => {
-        const d = exitEventDate(e);
-        return d !== null && d >= quarter.start && d <= quarter.end;
-      }),
-    [exits, quarter],
-  );
-  const completedClearances = quarterExits.filter((e) => e.clearanceCompleted).length;
-  const activeOffboardings = quarterExits.length - completedClearances;
-  const rated = quarterExits.map((e) => e.exitRating).filter((n): n is number => typeof n === "number" && n > 0);
-  const avgExitRating = rated.length
-    ? Math.round((rated.reduce((sum, n) => sum + n, 0) / rated.length) * 10) / 10
-    : null;
-
   const exitTypes = useMemo(
     () =>
       Array.from(
@@ -386,6 +356,13 @@ export function ExitSummaryPage() {
       return sortDir === "asc" ? cmp : -cmp;
     });
   }, [exits, q, deptFilter, typeFilter, datePeriodFilter, sortKey, sortDir, now, years]);
+
+  const completedClearances = filtered.filter((e) => e.clearanceCompleted).length;
+  const activeOffboardings = filtered.length - completedClearances;
+  const rated = filtered.map((e) => e.exitRating).filter((n): n is number => typeof n === "number" && n > 0);
+  const avgExitRating = rated.length
+    ? Math.round((rated.reduce((sum, n) => sum + n, 0) / rated.length) * 10) / 10
+    : null;
 
   useEffect(() => {
     if (isLoading || exits.length === 0) return;
@@ -448,9 +425,9 @@ export function ExitSummaryPage() {
           </div>
           <div className="min-w-0">
             <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Total Exits ({quarter.label})
+              Total Exits
             </div>
-            <div className="mt-0.5 text-2xl font-bold tabular-nums text-foreground">{quarterExits.length}</div>
+            <div className="mt-0.5 text-2xl font-bold tabular-nums text-foreground">{filtered.length}</div>
           </div>
         </div>
 

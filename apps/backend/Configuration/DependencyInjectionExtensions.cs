@@ -9,6 +9,7 @@ using PMS.API.Infrastructure.Persistence;
 using PMS.API.Infrastructure.Persistence.Seeding;
 using PMS.API.Infrastructure.Storage;
 using PMS.API.Modules.ActionCentre.Services;
+using PMS.API.Modules.Audit.Services;
 using PMS.API.Modules.Auth.Services;
 using PMS.API.Modules.Catalogs.Services;
 using PMS.API.Modules.Customers.Services;
@@ -62,7 +63,10 @@ public static class DependencyInjectionExtensions
         services.AddScoped<IRbacAuthorizationService, RbacAuthorizationService>();
 
         // ---- Features (modules) ----
+        services.AddScoped<IModuleActivityLogService, ModuleActivityLogService>();
+        services.AddHostedService<ModuleActivityLogInitializerHostedService>();
         services.AddScoped<IClientService, ClientService>();
+        services.AddScoped<IClientBulkImportService, ClientBulkImportService>();
         services.AddScoped<ICatalogService, CatalogService>();
         services.AddScoped<ILeaveCalendarService, LeaveCalendarService>();
         services.AddScoped<IProjectMastersService, ProjectMastersService>();
@@ -83,6 +87,7 @@ public static class DependencyInjectionExtensions
         services.AddTransient<BucketTaskAutoPauseJob>();
         services.AddScoped<ITimesheetService, TimesheetService>();
         services.AddScoped<IProjectAppService, ProjectAppService>();
+        services.AddScoped<IProjectBulkImportService, ProjectBulkImportService>();
         services.AddScoped<IProjectDraftService, ProjectDraftService>();
         services.AddScoped<IProjectTeamMemberService, ProjectTeamMemberService>();
         services.AddScoped<IProjectInterviewService, ProjectInterviewService>();

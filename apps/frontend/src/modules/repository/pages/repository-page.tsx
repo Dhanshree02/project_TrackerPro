@@ -559,13 +559,9 @@ function DeleteConfirmDialog({
 function SingleDocumentLogsModal({
   document,
   onClose,
-  onDownload,
-  onPreview,
 }: {
   document: RepositoryItem;
   onClose: () => void;
-  onDownload: (docId: string, fileName: string) => void;
-  onPreview: (doc: RepositoryItem) => void;
 }) {
   const [logs, setLogs] = useState<RepositoryActivityLog[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -729,26 +725,8 @@ function SingleDocumentLogsModal({
           )}
         </div>
 
-        {/* Footer with Quick Actions */}
-        <div className="flex items-center justify-between border-t border-border bg-muted/10 px-6 py-3">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => onPreview(document)}
-              className="inline-flex items-center gap-1.5 rounded-md border border-input bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent transition-colors shadow-2xs"
-            >
-              <Eye className="h-3.5 w-3.5 text-primary" />
-              Preview
-            </button>
-            <button
-              type="button"
-              onClick={() => onDownload(document.id, document.fileName)}
-              className="inline-flex items-center gap-1.5 rounded-md border border-input bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent transition-colors shadow-2xs"
-            >
-              <Download className="h-3.5 w-3.5 text-emerald-600" />
-              Download
-            </button>
-          </div>
+        {/* Footer */}
+        <div className="flex items-center justify-end border-t border-border bg-muted/10 px-6 py-3">
           <button
             type="button"
             onClick={onClose}
@@ -1659,11 +1637,6 @@ function MyOrgPage() {
         <SingleDocumentLogsModal
           document={selectedDocForLogs}
           onClose={() => setSelectedDocForLogs(null)}
-          onDownload={handleDownload}
-          onPreview={(doc) => {
-            setSelectedDocForLogs(null);
-            void handlePreviewDoc(doc);
-          }}
         />
       )}
 

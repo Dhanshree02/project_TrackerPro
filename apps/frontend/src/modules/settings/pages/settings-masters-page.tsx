@@ -8,8 +8,10 @@ import {
   Database,
   RotateCcw,
   Sparkles,
+  History,
 } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
+import { ModuleActivityLogsPanel } from "@/components/module-activity-logs";
 import { useRoleContext } from "@/lib/role-context";
 import { usePermissions } from "@/lib/permissions";
 import { Button } from "@/components/ui/button";
@@ -27,10 +29,10 @@ import {
   ScreenOptionsSection,
 } from "@/modules/settings/components/masters/screen-options-section";
 
-type MasterTab = "projects" | "customers" | "resources" | "leave-calendar";
+type MasterTab = "projects" | "customers" | "resources" | "leave-calendar" | "activity-logs";
 
 export function SettingsMastersPage() {
-  const { can, isDhanshree } = useRoleContext();
+  const { can, isDhanshree, isAdminLogin } = useRoleContext();
   const { hasAny } = usePermissions();
   const [activeTab, setActiveTab] = useState<MasterTab>("projects");
   const [resourceCount, setResourceCount] = useState<number | null>(null);
@@ -136,19 +138,34 @@ export function SettingsMastersPage() {
                 </>
               ),
             },
+            ...(isAdminLogin
+              ? [
+                  {
+                    value: "activity-logs" as const,
+                    label: (
+                      <>
+                        <History className="h-4 w-4" />
+                        Activity Logs
+                      </>
+                    ),
+                  },
+                ]
+              : []),
           ]}
         />
 
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={activeTab === "leave-calendar" ? () => window.dispatchEvent(new CustomEvent("tk:reset-holiday-calendar")) : resetAllToDefaults}
-          className="mb-1.5 h-7 text-[11px] gap-1.5 text-muted-foreground hover:text-foreground"
-          title={activeTab === "leave-calendar" ? "Reset and clear all holidays for the selected year" : "Reset all masters to initial mock datasets"}
-        >
-          <RotateCcw className="h-3 w-3" />
-          {activeTab === "leave-calendar" ? "Reset" : "Reset Defaults"}
-        </Button>
+        {activeTab !== "activity-logs" && (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={activeTab === "leave-calendar" ? () => window.dispatchEvent(new CustomEvent("tk:reset-holiday-calendar")) : resetAllToDefaults}
+            className="mb-1.5 h-7 text-[11px] gap-1.5 text-muted-foreground hover:text-foreground"
+            title={activeTab === "leave-calendar" ? "Reset and clear all holidays for the selected year" : "Reset all masters to initial mock datasets"}
+          >
+            <RotateCcw className="h-3 w-3" />
+            {activeTab === "leave-calendar" ? "Reset" : "Reset Defaults"}
+          </Button>
+        )}
       </div>
 
       {/* ── Active Tab Content ───────────────────────────────────────────── */}
@@ -194,6 +211,10 @@ export function SettingsMastersPage() {
 
       {activeTab === "leave-calendar" && (
         <LeaveCalendarSection onCountChange={setLeaveCalendarCount} />
+      )}
+
+      {activeTab === "activity-logs" && isAdminLogin && (
+        <ModuleActivityLogsPanel module="settings" />
       )}
     </AppShell>
   );

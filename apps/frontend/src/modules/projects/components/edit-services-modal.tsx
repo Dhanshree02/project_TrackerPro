@@ -181,6 +181,7 @@ interface ResourceDistSelectorProps {
   qty: number;
   resourceLevel: string;
   resourceDist: ResourceDist;
+  required?: boolean;
   onChange: (levelStr: string, dist: ResourceDist) => void;
 }
 
@@ -188,6 +189,7 @@ function ResourceDistSelector({
   qty,
   resourceLevel,
   resourceDist,
+  required = true,
   onChange,
 }: ResourceDistSelectorProps) {
   const [open, setOpen] = useState(false);
@@ -200,7 +202,13 @@ function ResourceDistSelector({
 
   const assigned = distTotal(draft);
   const committedAssigned = distTotal(resourceDist);
-  const isValid = qty <= 1 ? !!resourceLevel : committedAssigned === qty;
+  const isValid = required
+    ? qty <= 1
+      ? !!resourceLevel
+      : committedAssigned === qty
+    : qty > 1 && committedAssigned > 0
+      ? committedAssigned === qty
+      : true;
 
   function bump(level: ResourceLevelName, delta: number) {
     setDraft((prev) => {
@@ -262,7 +270,9 @@ function ResourceDistSelector({
           className={`ml-1 shrink-0 px-1.5 py-0.2 rounded text-[10px] font-bold ${
             committedAssigned === qty
               ? "bg-emerald-100 text-emerald-800"
-              : "bg-destructive/20 text-destructive"
+              : !isValid
+                ? "bg-destructive/20 text-destructive"
+                : "bg-muted text-muted-foreground"
           }`}
         >
           {committedAssigned}/{qty}
@@ -366,6 +376,8 @@ export function EditServicesModal({
   const [activeTab, setActiveTab] = useState<"list" | "add" | "review">("list");
 
   const isResource = isResourceContract(contractType);
+  const isShortTermAdhoc = projectType === "Short term (Ad-hoc)";
+  const isServiceModelRequired = isShortTermAdhoc && !isResource;
 
   // Catalog state
   const [catalogHierarchy, setCatalogHierarchy] = useState<ServiceHierarchyGroup[]>([]);
@@ -423,9 +435,11 @@ export function EditServicesModal({
   const [serviceResourceLevel, setServiceResourceLevel] = useState("");
   const [serviceResourceDist, setServiceResourceDist] = useState<ResourceDist>(EMPTY_DIST());
   const [frequency, setFrequency] = useState<string>(
-    projectType === "Short term (Ad-hoc)" ? "Once" : "Once"
+    isShortTermAdhoc ? "Once" : "Once"
   );
-  const [serviceModel, setServiceModel] = useState<string>(isResource ? "NA" : "Initial Test");
+  const [serviceModel, setServiceModel] = useState<string>(
+    isResource ? "NA" : isShortTermAdhoc ? "Initial Test" : ""
+  );
   const [deliveryModel, setDeliveryModel] = useState<string>("Offsite");
   const [locationText, setLocationText] = useState("");
   const [finalDeliveryFormat, setFinalDeliveryFormat] = useState<string>("PDF");
@@ -443,11 +457,13 @@ export function EditServicesModal({
   useEffect(() => {
     if (isResource) {
       setServiceModel("NA");
-    }
-    if (projectType === "Short term (Ad-hoc)") {
+    } else if (isShortTermAdhoc) {
       setFrequency("Once");
+      setServiceModel((prev) => (prev === "NA" ? "Initial Test" : prev));
+    } else {
+      setServiceModel((prev) => (prev === "NA" ? "" : prev));
     }
-  }, [isResource, projectType]);
+  }, [isResource, isShortTermAdhoc]);
 
   // Load catalog on mount
   useEffect(() => {
@@ -614,7 +630,7 @@ export function EditServicesModal({
       return;
     }
     const distTotalCount = distTotal(modDist);
-    if (modQty > 1 && distTotalCount !== modQty) {
+    if ((isResource || distTotalCount > 0) && modQty > 1 && distTotalCount !== modQty) {
       toast.error(`Resource distribution total (${distTotalCount}) must equal quantity (${modQty})`);
       return;
     }
@@ -663,13 +679,34 @@ export function EditServicesModal({
       toast.error("Please provide or select a Service Name.");
       return;
     }
+    const totalDist = distTotal(serviceResourceDist);
+    if (isResource && serviceQty <= 1 && !serviceResourceLevel.trim()) {
+      toast.error("Please select a Resource Level.");
+      return;
+    }
+    if ((isResource || totalDist > 0) && serviceQty > 1 && totalDist !== serviceQty) {
+      toast.error(`Resource distribution total (${totalDist}) must equal Quantity (${serviceQty}).`);
+      return;
+    }
+    const resolvedFrequency = isShortTermAdhoc ? "Once" : frequency.trim();
+    if (!resolvedFrequency) {
+      toast.error("Please select a Frequency.");
+      return;
+    }
+    if (isServiceModelRequired && !serviceModel.trim()) {
+      toast.error("Please select a Service Model.");
+      return;
+    }
+    if (!deliveryModel.trim()) {
+      toast.error("Please select a Delivery Model.");
+      return;
+    }
     if (deliveryModel === "Onsite" && !locationText.trim()) {
       toast.error("Delivery Site / Location is required when Delivery Model is Onsite.");
       return;
     }
-    const totalDist = distTotal(serviceResourceDist);
-    if (serviceQty > 1 && totalDist !== serviceQty) {
-      toast.error(`Resource distribution total (${totalDist}) must equal Quantity (${serviceQty}).`);
+    if (!finalDeliveryFormat.trim()) {
+      toast.error("Please select a Final Delivery Format.");
       return;
     }
 
@@ -701,13 +738,13 @@ export function EditServicesModal({
       serviceName: serviceName.trim(),
       description: serviceDescription.trim(),
       qty: serviceQty,
-      resourceLevel: serviceResourceLevel || (serviceQty === 1 ? "L1" : formatDist(serviceResourceDist)),
-      frequency,
-      serviceModel: isResource ? "NA" : serviceModel,
-      deliveryModel,
-      location: deliveryModel,
+      resourceLevel: serviceQty <= 1 ? serviceResourceLevel.trim() : formatDist(serviceResourceDist),
+      frequency: resolvedFrequency,
+      serviceModel: isResource ? "NA" : serviceModel.trim() || null,
+      deliveryModel: deliveryModel.trim(),
+      location: deliveryModel.trim(),
       locationText: deliveryModel === "Onsite" ? locationText.trim() : "",
-      finalDeliveryFormat,
+      finalDeliveryFormat: finalDeliveryFormat.trim(),
       tools: tools.trim(),
       startDate,
       endDate,
@@ -732,6 +769,8 @@ export function EditServicesModal({
     setServiceQty(1);
     setServiceResourceLevel("");
     setServiceResourceDist(EMPTY_DIST());
+    setServiceModel(isResource ? "NA" : isShortTermAdhoc ? "Initial Test" : "");
+    setLocationText("");
     setTools("");
     setActiveTab("list");
   }
@@ -1072,6 +1111,7 @@ export function EditServicesModal({
                                             qty={modQty}
                                             resourceLevel={modLevel}
                                             resourceDist={modDist}
+                                            required={isResource}
                                             onChange={(lvlStr, dist) => {
                                               setModLevel(lvlStr);
                                               setModDist(dist);
@@ -1275,12 +1315,13 @@ export function EditServicesModal({
                   {/* Resource Level Distribution */}
                   <div>
                     <label className="block text-xs font-semibold text-foreground mb-1">
-                      Resource Level
+                      Resource Level {isResource && <span className="text-destructive">*</span>}
                     </label>
                     <ResourceDistSelector
                       qty={serviceQty}
                       resourceLevel={serviceResourceLevel}
                       resourceDist={serviceResourceDist}
+                      required={isResource}
                       onChange={(lvlStr, dist) => {
                         setServiceResourceLevel(lvlStr);
                         setServiceResourceDist(dist);
@@ -1291,9 +1332,9 @@ export function EditServicesModal({
                   {/* Frequency */}
                   <div>
                     <label className="block text-xs font-semibold text-foreground mb-1">
-                      Frequency
+                      Frequency <span className="text-destructive">*</span>
                     </label>
-                    {projectType === "Short term (Ad-hoc)" ? (
+                    {isShortTermAdhoc ? (
                       <input
                         type="text"
                         value="Once"
@@ -1314,7 +1355,7 @@ export function EditServicesModal({
                   {/* Service Model */}
                   <div>
                     <label className="block text-xs font-semibold text-foreground mb-1">
-                      Service Model
+                      Service Model {isServiceModelRequired && <span className="text-destructive">*</span>}
                     </label>
                     {isResource ? (
                       <input
@@ -1329,7 +1370,7 @@ export function EditServicesModal({
                         onChange={setServiceModel}
                         placeholder="Service model"
                         options={["Initial Test", "Initial + 1 Re-test", "Initial + 2 Re-test", "Initial + 3 Re-test"]}
-                        clearable={false}
+                        clearable={!isServiceModelRequired}
                       />
                     )}
                   </div>
@@ -1339,7 +1380,7 @@ export function EditServicesModal({
                   {/* Delivery Model */}
                   <div>
                     <label className="block text-xs font-semibold text-foreground mb-1">
-                      Delivery Model
+                      Delivery Model <span className="text-destructive">*</span>
                     </label>
                     <SearchableSelect
                       value={deliveryModel}
@@ -1373,7 +1414,7 @@ export function EditServicesModal({
                   {/* Final Delivery Format */}
                   <div>
                     <label className="block text-xs font-semibold text-foreground mb-1">
-                      Final Delivery Format
+                      Final Delivery Format <span className="text-destructive">*</span>
                     </label>
                     <SearchableSelect
                       value={finalDeliveryFormat}

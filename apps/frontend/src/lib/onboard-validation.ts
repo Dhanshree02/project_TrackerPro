@@ -61,6 +61,14 @@ export const PMO_DEPARTMENT_SUB_DEPARTMENTS: Record<string, string[]> = {
 
 export const PMO_DEPARTMENT_OPTIONS = Object.keys(PMO_DEPARTMENT_SUB_DEPARTMENTS);
 
+export function filterDesignationOptionsForDepartment<T extends { name: string }>(
+  designations: T[],
+  departmentName?: string | null,
+): T[] {
+  if ((departmentName ?? "").trim().toLowerCase() !== "core") return designations;
+  return designations.filter((d) => d.name.trim().toLowerCase() !== "intern");
+}
+
 export const DOC_EXT = [".pdf", ".jpg", ".jpeg", ".png"];
 export const MAX_DOC_BYTES = 5 * 1024 * 1024; // 5 MB
 
@@ -414,6 +422,10 @@ export type ValidationOptions = {
   uniqueness?: EmployeeUniquenessIndex;
   /** TK / TKI employee code — skip duplicate check for this person on edit. */
   excludeEmployeeCode?: string;
+  /** False when the selected Department/Designation belongs to Core Team (no Reporting Manager required). */
+  requiresReportingManager?: boolean;
+  /** Eligible Reporting Manager IDs for the selected Department, Designation, and Sub-Department. */
+  eligibleManagerIds?: string[];
 };
 
 function isDuplicateForOtherEmployee(
@@ -488,9 +500,9 @@ export function validateOnboardField(
     }
     case "address": {
       const v = (values.address || "").trim();
-      if (!v) return "Current Address - City is required";
+      if (!v) return "Current address - Railway Station is required";
       if (!addressCityOptions().some((station) => station.value === v)) {
-        return "Select a city from the list";
+        return "Select a railway station from the list";
       }
       return undefined;
     }
@@ -507,8 +519,11 @@ export function validateOnboardField(
     case "reportingManagerId": {
       const v = (values.reportingManagerId || "").trim();
       if (!v) {
-        if (options?.isEdit) return undefined;
+        if (options?.requiresReportingManager === false || options?.isEdit) return undefined;
         return "Reporting manager is required";
+      }
+      if (options?.eligibleManagerIds && !options.eligibleManagerIds.includes(v)) {
+        return "Selected reporting manager is not eligible for the selected department, designation, and sub-department";
       }
       return undefined;
     }
@@ -618,7 +633,14 @@ export function validateOnboardField(
     }
     case "emergencyContact": {
       if (options?.isEdit && !(values.emergencyContact || "").trim()) return undefined;
-      return phoneError(values.emergencyContact, true);
+      const err = phoneError(values.emergencyContact, true);
+      if (err) return err;
+      const phoneDigits = toTenDigitPhone(values.phone ?? "");
+      const emergencyDigits = toTenDigitPhone(values.emergencyContact ?? "");
+      if (phoneDigits && emergencyDigits === phoneDigits) {
+        return "Phone (Personal) and Emergency Contact Number should be different";
+      }
+      return undefined;
     }
     case "pan": {
       const v = (values.pan || "").trim();
@@ -713,8 +735,8 @@ export function validateOnboardField(
       }
       if (values.gradYear && values.gradYear !== "NA") {
         const gradYr = parseInt(values.gradYear, 10);
-        if (!isNaN(gradYr) && yr < gradYr) {
-          return "Post graduation passing year cannot be lower than graduation passing year";
+        if (!isNaN(gradYr) && yr <= gradYr) {
+          return "Post graduation passing year must be greater than graduation passing year";
         }
       }
       return undefined;

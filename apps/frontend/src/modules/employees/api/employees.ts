@@ -269,12 +269,16 @@ export interface EmployeeBulkRowError {
   row: number;
   employeeCode?: string | null;
   message: string;
+  recordLabel?: string | null;
+  field?: string | null;
 }
 
 export interface EmployeeBulkUploadResult {
   created: number;
   failed: number;
   errors: EmployeeBulkRowError[];
+  errorReportBase64?: string | null;
+  errorReportFileName?: string | null;
 }
 
 export async function downloadEmployeeBulkSample(): Promise<void> {
@@ -386,6 +390,32 @@ export function employeesToReportingManagerOptions(
       parentId: null,
     }))
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true }));
+}
+
+export interface ReportingManagerEligibility {
+  requiresReportingManager: boolean;
+  targetRoleKey: string;
+  targetRoleDisplay: string;
+  allowedManagerRoles: string[];
+  managers: ApiMetaOption[];
+  emptyReason?: string | null;
+}
+
+export async function fetchReportingManagerEligibility(params: {
+  departmentId?: string;
+  designationId?: string;
+  subDepartment?: string;
+  excludeEmployeeCode?: string;
+}): Promise<ReportingManagerEligibility> {
+  const qs = new URLSearchParams();
+  if (params.departmentId) qs.set("departmentId", params.departmentId);
+  if (params.designationId) qs.set("designationId", params.designationId);
+  if (params.subDepartment) qs.set("subDepartment", params.subDepartment);
+  if (params.excludeEmployeeCode) qs.set("excludeEmployeeCode", params.excludeEmployeeCode);
+  const query = qs.toString();
+  return await apiFetch<ReportingManagerEligibility>(
+    `/api/v1/employees/meta/reporting-managers/eligibility${query ? `?${query}` : ""}`,
+  );
 }
 
 export async function fetchReportingManagerOptions(excludeEmployeeCode?: string): Promise<ApiMetaOption[]> {

@@ -544,7 +544,7 @@ export function NotificationDetailModal({
               className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:underline cursor-pointer"
             >
               <ExternalLink className="h-3.5 w-3.5" />
-              View in Action Centre
+              View in Action Center
             </button>
           ) : (
             <div />

@@ -8,6 +8,7 @@ using PMS.API.Shared.Common.Wrappers;
 using PMS.API.Modules.Users.Models;
 using PMS.API.Modules.Resources.Models;
 using PMS.API.Infrastructure.Persistence;
+using PMS.API.Modules.Audit.Services;
 using PMS.API.Shared.Validation;
 using PMS.API.Infrastructure.Authentication;
 
@@ -17,7 +18,8 @@ public sealed class UserService(
     AppDbContext db,
     IPasswordHasher hasher,
     ICurrentUserService currentUser,
-    IRbacAuthorizationService rbacAuthService) : IUserService
+    IRbacAuthorizationService rbacAuthService,
+    IModuleActivityLogService? activityLogs = null) : IUserService
 {
     /// <summary>Temporary password handed to new/reset users — must be changed on first login.</summary>
     public const string TempPassword = "Temp@12345";
@@ -89,6 +91,7 @@ public sealed class UserService(
 
         db.Users.Add(user);
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync("User Account", user.Id, user.Name, AuditActionNames.Created, $"Created user account '{user.Name}' ({user.Email}) with role '{role.DisplayName}'.", ct);
 
         return MapToDto(user);
     }
@@ -137,6 +140,7 @@ public sealed class UserService(
         }
 
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync("User Account", user.Id, user.Name, AuditActionNames.Updated, $"Updated user account '{user.Name}' ({user.Email}).", ct);
         return MapToDto(user);
     }
 
@@ -154,6 +158,7 @@ public sealed class UserService(
         foreach (var t in tokens) t.RevokedAtUtc = DateTime.UtcNow;
 
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync("User Password", user.Id, user.Name, AuditActionNames.Updated, $"Reset password for user '{user.Name}' ({user.Email}).", ct);
         return true;
     }
 
@@ -203,6 +208,7 @@ public sealed class UserService(
 
         db.Roles.Add(role);
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync("Role", role.Id, role.DisplayName, AuditActionNames.Created, $"Created role '{role.DisplayName}' ({role.Name}).", ct);
         return MapToRoleDto(role, 0);
     }
 
@@ -221,6 +227,7 @@ public sealed class UserService(
         if (request.IsActive is { } isActive) role.IsActive = isActive;
 
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync("Role", role.Id, role.DisplayName, AuditActionNames.Updated, $"Updated role '{role.DisplayName}' ({role.Name}).", ct);
         return MapToRoleDto(role, await db.Users.CountAsync(u => u.RoleId == role.Id, ct));
     }
 
@@ -244,6 +251,7 @@ public sealed class UserService(
 
         db.Roles.Add(role);
         await db.SaveChangesAsync(ct);
+        await LogSettingsAsync("Role", role.Id, role.DisplayName, AuditActionNames.Created, $"Cloned role '{role.DisplayName}' from '{source.DisplayName}'.", ct);
         return MapToRoleDto(role, 0);
     }
 
@@ -312,6 +320,8 @@ public sealed class UserService(
 
         await db.SaveChangesAsync(ct);
         rbacAuthService.InvalidateRoleCache(roleId);
+        var roleName = await db.Roles.AsNoTracking().Where(r => r.Id == roleId).Select(r => r.DisplayName).FirstOrDefaultAsync(ct) ?? roleId.ToString();
+        await LogSettingsAsync("Role Permissions", roleId, roleName, AuditActionNames.Updated, $"Updated permissions for role '{roleName}' ({permissions.Count} entry/entries).", ct);
         return true;
     }
 
@@ -334,6 +344,8 @@ public sealed class UserService(
 
         await db.SaveChangesAsync(ct);
         rbacAuthService.InvalidateRoleCache(roleId);
+        var roleName = await db.Roles.AsNoTracking().Where(r => r.Id == roleId).Select(r => r.DisplayName).FirstOrDefaultAsync(ct) ?? roleId.ToString();
+        await LogSettingsAsync("Role Permissions", roleId, roleName, AuditActionNames.Updated, $"Reset permissions to default for role '{roleName}'.", ct);
         return true;
     }
 
@@ -571,6 +583,8 @@ public sealed class UserService(
         }
 
         await db.SaveChangesAsync(ct);
+        var employeeFullName = $"{employee.FirstName} {employee.LastName}".Trim();
+        await LogSettingsAsync("User Role Access", employee.Id, employeeFullName, AuditActionNames.Updated, $"Assigned role '{targetRole.DisplayName}' to {employeeFullName}.", ct);
 
         var roleByName = allRoles.ToDictionary(r => r.Name, StringComparer.OrdinalIgnoreCase);
         var roleById = allRoles.ToDictionary(r => r.Id);
@@ -615,6 +629,8 @@ public sealed class UserService(
         }
 
         await db.SaveChangesAsync(ct);
+        var employeeFullName = $"{employee.FirstName} {employee.LastName}".Trim();
+        await LogSettingsAsync("User Role Access", employee.Id, employeeFullName, AuditActionNames.Updated, $"Reset role access for {employeeFullName} back to '{originalRole.DisplayName}'.", ct);
 
         var roleByName = allRoles.ToDictionary(r => r.Name, StringComparer.OrdinalIgnoreCase);
         var roleById = allRoles.ToDictionary(r => r.Id);
@@ -676,8 +692,17 @@ public sealed class UserService(
         }
 
         await db.SaveChangesAsync(ct);
+        if (count > 0)
+        {
+            await LogSettingsAsync("User Role Access", Guid.Empty, "All Overridden Users", AuditActionNames.Updated, $"Reset role overrides to original roles for {count} user(s).", ct);
+        }
         return count;
     }
+
+    private Task LogSettingsAsync(string entityType, Guid entityId, string entityName, string action, string details, CancellationToken ct) =>
+        activityLogs is null
+            ? Task.CompletedTask
+            : activityLogs.LogAsync(AuditModuleNames.Settings, entityType, entityId == Guid.Empty ? null : entityId.ToString(), entityName, action, details, ct);
 
     public async Task<IReadOnlyDictionary<string, IReadOnlyList<RoleDto>>> GetDepartmentRolesAsync(CancellationToken ct = default)
     {

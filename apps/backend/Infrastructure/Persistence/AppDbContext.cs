@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using PMS.API.Infrastructure.Authorization;
 using PMS.API.Shared.Common.Models;
 using PMS.API.Modules.ActionCentre.Models;
+using PMS.API.Modules.Audit.Models;
 using PMS.API.Modules.Catalogs.Models;
 using PMS.API.Modules.Customers.Models;
 using PMS.API.Modules.MyTeam.Models;
@@ -29,6 +30,8 @@ public class AppDbContext(
     public DbSet<Role> Roles => Set<Role>();
 
     public DbSet<RolePermissionAudit> RolePermissionAudits => Set<RolePermissionAudit>();
+
+    public DbSet<ModuleActivityLog> ModuleActivityLogs => Set<ModuleActivityLog>();
 
     public DbSet<RolePermission> RolePermissions => Set<RolePermission>();
 
@@ -73,6 +76,8 @@ public class AppDbContext(
     public DbSet<MstOrgRoleMap> OrgRoleMaps => Set<MstOrgRoleMap>();
 
     public DbSet<OnFloorRole> OnFloorRoles => Set<OnFloorRole>();
+
+    public DbSet<MstReportingHierarchy> ReportingHierarchies => Set<MstReportingHierarchy>();
 
     public DbSet<MstSubDepartment> SubDepartments => Set<MstSubDepartment>();
 
