@@ -3,7 +3,7 @@ set -e
 cd "$(dirname "$0")/.."
 
 ADMIN_EMAIL="${1:-admin@talakunchi.com}"
-ADMIN_CODE="${2:-TK-0004}"
+ADMIN_CODE="${2:-TK-0000}"
 ADMIN_FIRST="${3:-Admin}"
 ADMIN_LAST="${4:-User}"
 
@@ -40,3 +40,4 @@ if [ -n "${BACKEND_CONTAINER:-}" ] && docker ps --format '{{.Names}}' | grep -qx
   echo "Backend App:Stage:"
   docker exec "${BACKEND_CONTAINER}" env | grep '^App__Stage=' || true
 fi
+
