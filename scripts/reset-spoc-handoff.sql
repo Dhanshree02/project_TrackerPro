@@ -72,13 +72,19 @@ SET "ReportingManagerId" = NULL,
     "EngagementManagerEmployeeId" = NULL;
 
 DELETE FROM resource.tbl_employees e
-WHERE e."UserId" IS NULL
+WHERE (e."UserId" IS NULL
    OR e."UserId" NOT IN (
        SELECT u."Id"
        FROM auth.tbl_users u
        JOIN auth.tbl_roles r ON r."Id" = u."RoleId"
        WHERE r."Name" = 'Admin'
-   );
+   ))
+  AND lower(e."WorkEmail") NOT IN (
+      SELECT lower(u."Email")
+      FROM auth.tbl_users u
+      JOIN auth.tbl_roles r ON r."Id" = u."RoleId"
+      WHERE r."Name" = 'Admin'
+  );
 
 -- 6. Users, sessions & activity logs (keep Admin user accounts only)
 DELETE FROM auth.tbl_refresh_tokens;
@@ -92,3 +98,4 @@ WHERE u."RoleId" NOT IN (
 );
 
 COMMIT;
+
