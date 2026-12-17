@@ -32,7 +32,8 @@ public sealed partial class ProjectAppService(
     PMS.API.Infrastructure.Authorization.ICurrentUserService currentUser,
     PMS.API.Infrastructure.Authorization.IPortfolioAccessService portfolio,
     PMS.API.Modules.Sla.Services.ISlaTrackingService? slaTrackingService = null,
-    IModuleActivityLogService? activityLogs = null) : IProjectAppService
+    IModuleActivityLogService? activityLogs = null,
+    PMS.API.Infrastructure.Authorization.IRbacAuthorizationService? rbacAuthService = null) : IProjectAppService
 
 {
 
@@ -1462,8 +1463,18 @@ public sealed partial class ProjectAppService(
         if (!string.IsNullOrEmpty(actorRole))
         {
             var touchesBilling = request.BillingStatus != null || request.ModBillingStatus != null;
-            if (touchesBilling && !isAccountsRole && !isAdminRole)
-                throw new ForbiddenException("Only the Accounts team can update Billing Status.");
+            if (touchesBilling && !isAdminRole)
+            {
+                var canManageBilling = rbacAuthService is not null
+                    ? await rbacAuthService.HasRoleAccessAsync(
+                        actorRole,
+                        PMS.API.Infrastructure.Authorization.RbacCatalogCodes.WbsBillingStatus,
+                        PMS.API.Infrastructure.Authorization.RbacAccessType.Manage,
+                        ct)
+                    : isAccountsRole;
+                if (!canManageBilling)
+                    throw new ForbiddenException("You do not have permission to update Billing Status.");
+            }
 
             var touchesNonBilling = request.CollectionStatus != null
                 || request.ValidationStatus != null

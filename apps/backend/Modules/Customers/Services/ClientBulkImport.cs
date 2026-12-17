@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using ClosedXML.Excel;
 using Microsoft.EntityFrameworkCore;
 using PMS.API.Infrastructure.Authorization;
@@ -136,34 +137,22 @@ public sealed class ClientBulkImportService(
         if (billingMediums.Count == 0)
             billingMediums = ["Portal Based", "Manual Based"];
 
-        var employees = await db.Employees.AsNoTracking()
-            .Include(e => e.Designation)
-            .Where(e => e.DeletedAtUtc == null)
-            .OrderBy(e => e.FirstName).ThenBy(e => e.LastName)
-            .ToListAsync(ct);
+        var employees = await LoadActiveEmployeesWithDesignationsAsync(ct);
+        var rbacByDesignation = await LoadRbacRolesByDesignationAsync(ct);
 
         var emList = employees
-            .Where(e => e.Designation != null && (
-                e.Designation.Name.Contains("Delivery Account Manager", StringComparison.OrdinalIgnoreCase) ||
-                e.Designation.Name.Contains("Engagement Manager", StringComparison.OrdinalIgnoreCase)))
-            .Select(e => $"{e.FirstName} {e.LastName}".Trim())
+            .Where(e => IsEngagementManager(e, rbacByDesignation))
+            .Select(FormatEmployeeName)
             .Where(n => !string.IsNullOrWhiteSpace(n))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
-        if (emList.Count == 0)
-            emList = employees.Select(e => $"{e.FirstName} {e.LastName}".Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
         var smList = employees
-            .Where(e => e.Designation != null && (
-                e.Designation.Name.Contains("Sales", StringComparison.OrdinalIgnoreCase) ||
-                e.Designation.Name.Contains("Business Development", StringComparison.OrdinalIgnoreCase) ||
-                e.Designation.Name.Contains("Customer Success", StringComparison.OrdinalIgnoreCase)))
-            .Select(e => $"{e.FirstName} {e.LastName}".Trim())
+            .Where(e => IsSalesManager(e, rbacByDesignation))
+            .Select(FormatEmployeeName)
             .Where(n => !string.IsNullOrWhiteSpace(n))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
-        if (smList.Count == 0)
-            smList = employees.Select(e => $"{e.FirstName} {e.LastName}".Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
         var sampleCountryName = sampleCountry?.Name ?? "India";
         var sampleGroupPhone = BuildSamplePhone(sampleCountry, variant: 0);
@@ -173,8 +162,8 @@ public sealed class ClientBulkImportService(
         {
             "Acme Corp",
             "Acme FinTech Division",
-            emList.FirstOrDefault() ?? "John Doe",
-            smList.FirstOrDefault() ?? "Jane Smith",
+            emList.FirstOrDefault() ?? string.Empty,
+            smList.FirstOrDefault() ?? string.Empty,
             billingMediums.FirstOrDefault() ?? "Portal Based",
             sampleCountryName,
             sampleCityName,
@@ -344,10 +333,10 @@ public sealed class ClientBulkImportService(
         if (billingMediumOptions.Count == 0)
             billingMediumOptions = ["Portal Based", "Manual Based"];
 
-        var employees = await db.Employees.AsNoTracking()
-            .Include(e => e.Designation)
-            .Where(e => e.DeletedAtUtc == null)
-            .ToListAsync(ct);
+        var employees = await LoadActiveEmployeesWithDesignationsAsync(ct);
+        var rbacByDesignation = await LoadRbacRolesByDesignationAsync(ct);
+        var emEmployees = employees.Where(e => IsEngagementManager(e, rbacByDesignation)).ToList();
+        var smEmployees = employees.Where(e => IsSalesManager(e, rbacByDesignation)).ToList();
 
         var existingClients = await db.Clients
             .Include(c => c.SubVentures)
@@ -397,18 +386,28 @@ public sealed class ClientBulkImportService(
             }
 
             var emRaw = BulkExcelHelper.Get(cells, "Engagement Manager");
-            var emEmployee = FindEmployee(employees, emRaw);
+            var emEmployee = FindEmployee(emEmployees, emRaw);
             if (string.IsNullOrWhiteSpace(emRaw))
                 Err("Engagement Manager", "Engagement Manager is required.");
             else if (emEmployee is null)
-                Err("Engagement Manager", $"Engagement Manager '{emRaw}' does not match an active employee.");
+            {
+                var otherEm = FindEmployee(employees, emRaw);
+                Err("Engagement Manager", otherEm is not null
+                    ? $"'{emRaw}' does not hold an Engagement Manager designation."
+                    : $"Engagement Manager '{emRaw}' does not match an active Engagement Manager.");
+            }
 
             var smRaw = BulkExcelHelper.Get(cells, "Sales Manager");
-            var smEmployee = FindEmployee(employees, smRaw);
+            var smEmployee = FindEmployee(smEmployees, smRaw);
             if (string.IsNullOrWhiteSpace(smRaw))
                 Err("Sales Manager", "Sales Manager is required.");
             else if (smEmployee is null)
-                Err("Sales Manager", $"Sales Manager '{smRaw}' does not match an active employee.");
+            {
+                var otherSm = FindEmployee(employees, smRaw);
+                Err("Sales Manager", otherSm is not null
+                    ? $"'{smRaw}' does not hold a Sales Manager designation."
+                    : $"Sales Manager '{smRaw}' does not match an active Sales Manager.");
+            }
 
             var billingMediumRaw = BulkExcelHelper.Get(cells, "Billing Medium");
             var billingMedium = billingMediumOptions.FirstOrDefault(b => string.Equals(b, billingMediumRaw, StringComparison.OrdinalIgnoreCase));
@@ -660,6 +659,75 @@ public sealed class ClientBulkImportService(
         }
 
         return new BulkUploadResult(validatedRows.Count, 0, []);
+    }
+
+    private async Task<List<Employee>> LoadActiveEmployeesWithDesignationsAsync(CancellationToken ct) =>
+        await db.Employees.AsNoTracking()
+            .Include(e => e.Designation)
+                .ThenInclude(d => d!.DefaultRole)
+            .Where(e => e.DeletedAtUtc == null && (e.Status == null || e.Status == "Active"))
+            .OrderBy(e => e.FirstName).ThenBy(e => e.LastName)
+            .ToListAsync(ct);
+
+    private async Task<Dictionary<Guid, string>> LoadRbacRolesByDesignationAsync(CancellationToken ct)
+    {
+        var maps = await db.OrgRoleMaps.AsNoTracking()
+            .Include(m => m.RbacRole)
+            .Where(m => m.DeletedAtUtc == null && m.RbacRole != null)
+            .Select(m => new { m.DesignationId, RoleName = m.RbacRole!.Name })
+            .ToListAsync(ct);
+
+        var dict = new Dictionary<Guid, string>();
+        foreach (var item in maps)
+            dict.TryAdd(item.DesignationId, item.RoleName);
+        return dict;
+    }
+
+    private static string FormatEmployeeName(Employee e) => $"{e.FirstName} {e.LastName}".Trim();
+
+    private static string NormalizeDesignation(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return string.Empty;
+        var collapsed = Regex.Replace(value.Trim(), @"\s+", " ");
+        return Regex.Replace(collapsed, @"\s*-\s*", " - ").ToLowerInvariant();
+    }
+
+    private static bool IsEngagementManager(Employee employee, IReadOnlyDictionary<Guid, string> rbacByDesignation)
+    {
+        if (employee.Designation is null) return false;
+        var normalized = NormalizeDesignation(employee.Designation.Name);
+        if (normalized is
+            "delivery account manager - i" or
+            "delivery account manager - ii" or
+            "senior delivery account manager - i" or
+            "senior delivery account manager - ii" or
+            "engagement manager")
+        {
+            return true;
+        }
+
+        var roleName = rbacByDesignation.TryGetValue(employee.Designation.Id, out var mapped)
+            ? mapped
+            : employee.Designation.DefaultRole?.Name;
+        return string.Equals(roleName?.Trim(), "EngagementManager", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsSalesManager(Employee employee, IReadOnlyDictionary<Guid, string> rbacByDesignation)
+    {
+        if (employee.Designation is null) return false;
+        var normalized = NormalizeDesignation(employee.Designation.Name);
+        if (normalized is
+            "business development associate - i" or
+            "customer success representative - ii" or
+            "sales manager")
+        {
+            return true;
+        }
+
+        var roleName = rbacByDesignation.TryGetValue(employee.Designation.Id, out var mapped)
+            ? mapped
+            : employee.Designation.DefaultRole?.Name;
+        return string.Equals(roleName?.Trim(), "Sales Manager", StringComparison.OrdinalIgnoreCase);
     }
 
     private static Employee? FindEmployee(IReadOnlyList<Employee> employees, string raw)

@@ -2088,13 +2088,19 @@ export function ProjectDetailPage() {
     "Activity Logs": "project-detail",
   };
 
+  const canViewBillingStatusTab = isAdmin || isDhanshree || canView("wbs-billing-status");
+
   const visibleTabs: Tab[] = (
     isEmployee
       ? (["Team", "Tasks", "Health"] as Tab[])
       : isAccounts
         ? (["Overview", "WBS"] as Tab[])
         : ([...tabs] as Tab[])
-  ).filter((t) => (t === "Activity Logs" ? isAdminLogin : (isAdmin || isDhanshree || (isAccounts && t === "WBS") || canView(tabCodes[t]))));
+  ).filter((t) =>
+    t === "Activity Logs"
+      ? isAdminLogin
+      : isAdmin || isDhanshree || (t === "WBS" && (isAccounts || canViewBillingStatusTab)) || canView(tabCodes[t]),
+  );
 
   const useDhWorkspace = isDhanshree || isPmFamily || isPmoFamily || isSales;
 
@@ -19004,10 +19010,6 @@ function RequirementDetailsModal({ requirement, onClose, canManage = true }: { r
 
             <div className="border-t border-border pt-3 mt-4">
 
-              <h5 className="font-semibold text-xs text-muted-foreground uppercase tracking-wide mb-2">Requirement History</h5>
-
-              <ol className="relative ml-2 space-y-2 border-l border-border pl-4 text-xs text-muted-foreground">
-
                 {req.history.map((h: { status: RequirementStatus; at: string; updatedBy: string; updatedByName: string }, idx: number) => (
 
                   <li key={idx} className="relative">
@@ -19985,12 +19987,15 @@ function WbsPrerequisiteSection({
 
   const knownPeople = useDhStore((s) => s.knownPeople);
 
-  const { user, isSales, isViewOnly, isAccounts } = useRoleContext();
+  const { user, isAdmin, isDhanshree, isSales, isViewOnly } = useRoleContext();
+
+  const { canView, canManage } = usePermissions();
 
   const effectiveReadOnly = readOnly || isViewOnly;
 
-  // Billing Status is updated strictly by Accounts; PMO and other roles see it as read-only text/badge.
-  const canEditBillingStatus = !isViewOnly && isAccounts;
+  // Billing Status permissions are managed independently under Settings -> Roles & Permissions -> Project -> WBS.
+  const canViewBillingStatus = isAdmin || isDhanshree || canView("wbs-billing-status");
+  const canEditBillingStatus = !isViewOnly && (isAdmin || isDhanshree || canManage("wbs-billing-status"));
 
   const renderBillingStatusBadge = (statusValue?: string | null) => {
     const label = statusValue || "Advance Pending";
@@ -20875,7 +20880,7 @@ function WbsPrerequisiteSection({
 
                     <th className="px-3 py-2 font-bold text-center">Validation Status</th>
 
-                    <th className="px-3 py-2 font-bold text-center">Billing Status</th>
+                    {canViewBillingStatus && <th className="px-3 py-2 font-bold text-center">Billing Status</th>}
 
                     <th className="px-3 py-2 font-bold text-center">Ready to Start</th>
 
@@ -20995,22 +21000,24 @@ function WbsPrerequisiteSection({
 
                           </td>
 
-                          <td className="px-3 py-2.5 text-center align-middle">
+                          {canViewBillingStatus && (
+                            <td className="px-3 py-2.5 text-center align-middle">
 
-                            {canEditBillingStatus ? (
-                              <SearchableSelect
-                                value={svc.billingStatus ?? "Advance Pending"}
-                                disabled={isDeleted || isReady || (!isResourceDept && (!isCollected || !isValidated))}
-                                onChange={(value) => handleServiceChange(svc.serviceId, "billingStatus", value)}
-                                options={["Advance Pending", "Advance Received", "Advance Not Required"]}
-                                clearable={false}
-                                showSearch={false}
-                              />
-                            ) : (
-                              renderBillingStatusBadge(svc.billingStatus)
-                            )}
+                              {canEditBillingStatus ? (
+                                <SearchableSelect
+                                  value={svc.billingStatus ?? "Advance Pending"}
+                                  disabled={isDeleted || isReady || (!isResourceDept && (!isCollected || !isValidated))}
+                                  onChange={(value) => handleServiceChange(svc.serviceId, "billingStatus", value)}
+                                  options={["Advance Pending", "Advance Received", "Advance Not Required"]}
+                                  clearable={false}
+                                  showSearch={false}
+                                />
+                              ) : (
+                                renderBillingStatusBadge(svc.billingStatus)
+                              )}
 
-                          </td>
+                            </td>
+                          )}
 
                           <td className="px-3 py-2.5 text-center align-middle">
 
@@ -21280,41 +21287,43 @@ function WbsPrerequisiteSection({
 
                             </td>
 
-                            <td className="px-3 py-2.5 text-center align-middle">
+                            {canViewBillingStatus && (
+                              <td className="px-3 py-2.5 text-center align-middle">
 
-                              {canEditBillingStatus ? (
-                                <SearchableSelect
-                                  value={localServiceStatus[svc.serviceId]?.modBillingStatus ?? wbsSvc.modBillingStatus ?? "Advance Pending"}
-                                  disabled={Boolean(isModified && wbsSvc.modIsReady) || (!isResourceDept && ((localServiceStatus[svc.serviceId]?.modCollectionStatus ?? wbsSvc.modCollectionStatus) !== "Collected" || (localServiceStatus[svc.serviceId]?.modValidationStatus ?? wbsSvc.modValidationStatus) !== "Validated"))}
-                                  options={["Advance Pending", "Advance Received", "Advance Not Required"]}
-                                  clearable={false}
-                                  showSearch={false}
-                                  onChange={(value) => {
-                                    const val = value;
+                                {canEditBillingStatus ? (
+                                  <SearchableSelect
+                                    value={localServiceStatus[svc.serviceId]?.modBillingStatus ?? wbsSvc.modBillingStatus ?? "Advance Pending"}
+                                    disabled={Boolean(isModified && wbsSvc.modIsReady) || (!isResourceDept && ((localServiceStatus[svc.serviceId]?.modCollectionStatus ?? wbsSvc.modCollectionStatus) !== "Collected" || (localServiceStatus[svc.serviceId]?.modValidationStatus ?? wbsSvc.modValidationStatus) !== "Validated"))}
+                                    options={["Advance Pending", "Advance Received", "Advance Not Required"]}
+                                    clearable={false}
+                                    showSearch={false}
+                                    onChange={(value) => {
+                                      const val = value;
 
-                                    setLocalServiceStatus((prev) => ({
+                                      setLocalServiceStatus((prev) => ({
 
-                                      ...prev,
+                                        ...prev,
 
-                                      [svc.serviceId]: { ...(prev[svc.serviceId] || {}), modBillingStatus: val },
+                                        [svc.serviceId]: { ...(prev[svc.serviceId] || {}), modBillingStatus: val },
 
-                                    }));
+                                      }));
 
-                                    void updateServicePrerequisite(project.id, svc.serviceId, { modBillingStatus: val }).then(() => {
+                                      void updateServicePrerequisite(project.id, svc.serviceId, { modBillingStatus: val }).then(() => {
 
-                                      toast.success("Modification billing status updated");
+                                        toast.success("Modification billing status updated");
 
-                                      onServicesRefreshed?.();
+                                        onServicesRefreshed?.();
 
-                                    });
+                                      });
 
-                                  }}
-                                />
-                              ) : (
-                                renderBillingStatusBadge(localServiceStatus[svc.serviceId]?.modBillingStatus ?? wbsSvc.modBillingStatus)
-                              )}
+                                    }}
+                                  />
+                                ) : (
+                                  renderBillingStatusBadge(localServiceStatus[svc.serviceId]?.modBillingStatus ?? wbsSvc.modBillingStatus)
+                                )}
 
-                            </td>
+                              </td>
+                            )}
 
                             <td className="px-3 py-2.5 text-center align-middle">
 

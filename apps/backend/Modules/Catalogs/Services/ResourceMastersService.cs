@@ -7,6 +7,7 @@ using PMS.API.Modules.Catalogs.DTOs;
 using PMS.API.Modules.Resources.Models;
 using PMS.API.Modules.Users.Models;
 using PMS.API.Shared.Common.Models;
+using PMS.API.Shared.Constants;
 using PMS.API.Shared.Exceptions;
 
 namespace PMS.API.Modules.Catalogs.Services;
@@ -45,6 +46,9 @@ public sealed class ResourceMastersService(
         var departmentName = RequireName(request.Department, "Department", 150);
         var designationName = RequireName(request.Designation, "Designation", 150);
         var subDepartment = RequireName(request.SubDepartment, "Sub-Department", 250);
+        var onFloorRole = string.IsNullOrWhiteSpace(request.OnFloorRole)
+            ? null
+            : RequireName(request.OnFloorRole, "On-Floor Role", 150);
         var rbac = await RequireRbacAsync(request.RbacRoleId, ct);
         var department = await ResolveDepartmentAsync(departmentName, ct);
 
@@ -81,7 +85,7 @@ public sealed class ResourceMastersService(
             db.Designations.Add(designation);
         }
 
-        await LinkHierarchyAsync(designation, department, rbac, subDepartment, ct);
+        await LinkHierarchyAsync(designation, department, rbac, subDepartment, onFloorRole, ct);
         await db.SaveChangesAsync(ct);
         await LogSettingsAsync("Department Hierarchy", designation.Id, $"{department.Name} — {designation.Name}", AuditActionNames.Created, $"Created hierarchy '{department.Name} / {designation.Name}' ({subDepartment}).", ct);
         return await LoadHierarchyRowAsync(designation.Id, ct);
@@ -95,6 +99,9 @@ public sealed class ResourceMastersService(
         var departmentName = RequireName(request.Department, "Department", 150);
         var designationName = RequireName(request.Designation, "Designation", 150);
         var subDepartment = RequireName(request.SubDepartment, "Sub-Department", 250);
+        var onFloorRole = string.IsNullOrWhiteSpace(request.OnFloorRole)
+            ? null
+            : RequireName(request.OnFloorRole, "On-Floor Role", 150);
         var rbac = await RequireRbacAsync(request.RbacRoleId, ct);
         var department = await ResolveDepartmentAsync(departmentName, ct);
 
@@ -120,7 +127,7 @@ public sealed class ResourceMastersService(
         designation.DepartmentId = department.Id;
         designation.IsActive = true;
         designation.DeletedAtUtc = null;
-        await LinkHierarchyAsync(designation, department, rbac, subDepartment, ct);
+        await LinkHierarchyAsync(designation, department, rbac, subDepartment, onFloorRole, ct);
         await db.SaveChangesAsync(ct);
         await LogSettingsAsync("Department Hierarchy", designation.Id, $"{department.Name} — {designation.Name}", AuditActionNames.Updated, $"Updated hierarchy '{department.Name} / {designation.Name}' ({subDepartment}).", ct);
         return await LoadHierarchyRowAsync(designation.Id, ct);
@@ -145,6 +152,15 @@ public sealed class ResourceMastersService(
         foreach (var map in maps.Where(m => m.DeletedAtUtc == null))
         {
             db.OrgRoleMaps.Remove(map);
+        }
+
+        var floors = await db.OnFloorRoles
+            .IgnoreQueryFilters()
+            .Where(f => f.DesignationId == designation.Id)
+            .ToListAsync(ct);
+        foreach (var floor in floors.Where(f => f.DeletedAtUtc == null))
+        {
+            db.OnFloorRoles.Remove(floor);
         }
 
         designation.IsActive = false;
@@ -341,10 +357,32 @@ public sealed class ResourceMastersService(
                 g => g.Key,
                 g => string.Join(", ", g.Select(l => l.Name).OrderBy(n => n, StringComparer.OrdinalIgnoreCase)));
 
+        var floors = await db.OnFloorRoles
+            .AsNoTracking()
+            .Where(f => f.DeletedAtUtc == null)
+            .ToListAsync(ct);
+        var floorByDesignation = floors
+            .GroupBy(f => f.DesignationId)
+            .ToDictionary(g => g.Key, g => g.First());
+
+        var onFloorRoles = floors
+            .Select(f => f.Name.Trim())
+            .Concat(OrgRoleMatrix.OnFloorRoles)
+            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+            .Select(name =>
+            {
+                var match = floors.FirstOrDefault(f => string.Equals(f.Name.Trim(), name, StringComparison.OrdinalIgnoreCase));
+                return new NamedMasterDto(match?.Id ?? Guid.Empty, Slug(name), name);
+            })
+            .ToList();
+
         var rows = designations
             .Select(d =>
             {
                 mapByDesignation.TryGetValue(d.Id, out var map);
+                floorByDesignation.TryGetValue(d.Id, out var floor);
                 var rbac = map?.RbacRole is { IsActive: true, DeletedAtUtc: null }
                     ? map.RbacRole
                     : d.DefaultRole is { IsActive: true, DeletedAtUtc: null } ? d.DefaultRole : null;
@@ -358,8 +396,8 @@ public sealed class ResourceMastersService(
                     d.Id,
                     d.Name,
                     subDepartment,
-                    null,
-                    null,
+                    floor?.Id,
+                    floor?.Name,
                     rbac?.Id,
                     rbac?.Name,
                     string.IsNullOrWhiteSpace(rbac?.DisplayName) ? rbac?.Name : rbac!.DisplayName);
@@ -368,7 +406,7 @@ public sealed class ResourceMastersService(
             .ThenBy(r => r.Designation, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        return new DepartmentHierarchyBundleDto(rows, departments, designationOptions, [], rbacRoles);
+        return new DepartmentHierarchyBundleDto(rows, departments, designationOptions, onFloorRoles, rbacRoles);
     }
 
     private async Task<DepartmentHierarchyRowDto> LoadHierarchyRowAsync(Guid designationId, CancellationToken ct)
@@ -383,6 +421,7 @@ public sealed class ResourceMastersService(
         MstDepartment department,
         Role rbac,
         string subDepartment,
+        string? onFloorRole,
         CancellationToken ct)
     {
         designation.DepartmentId = department.Id;
@@ -407,6 +446,35 @@ public sealed class ResourceMastersService(
             map.DeletedAtUtc = null;
             map.DepartmentId = department.Id;
             map.RbacRoleId = rbac.Id;
+        }
+
+        var floor = await db.OnFloorRoles
+            .IgnoreQueryFilters()
+            .FirstOrDefaultAsync(f => f.DesignationId == designation.Id, ct);
+        if (floor is null)
+        {
+            if (!string.IsNullOrWhiteSpace(onFloorRole))
+            {
+                db.OnFloorRoles.Add(new OnFloorRole
+                {
+                    Name = onFloorRole,
+                    DepartmentId = department.Id,
+                    DesignationId = designation.Id,
+                    SubDepartment = subDepartment,
+                    RbacRoleId = rbac.Id,
+                });
+            }
+        }
+        else
+        {
+            floor.DeletedAtUtc = null;
+            floor.DepartmentId = department.Id;
+            floor.SubDepartment = subDepartment;
+            floor.RbacRoleId = rbac.Id;
+            if (!string.IsNullOrWhiteSpace(onFloorRole))
+            {
+                floor.Name = onFloorRole;
+            }
         }
 
         await OrgRoleMatrixSync.SyncSubDepartmentLinksAsync(db, ct);

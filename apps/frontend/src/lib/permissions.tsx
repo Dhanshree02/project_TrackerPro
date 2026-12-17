@@ -59,6 +59,7 @@ const DEFAULT_CODE_TO_ID: Record<string, string> = {
   // Project Detail Tabs
   "project-overview": "c1a11111-0001-4000-8000-000000000001",
   "project-wbs": "c1a11111-0001-4000-8000-000000000002",
+  "wbs-billing-status": "c1a11111-0004-4000-8000-000000000001",
   "project-team": "c1a11111-0001-4000-8000-000000000003",
   "project-tasks": "c1a11111-0001-4000-8000-000000000004",
   "project-health": "c1a11111-0001-4000-8000-000000000005",
@@ -396,9 +397,15 @@ export function PermissionProvider({ children }: { children: ReactNode }) {
     // 0. Super-admin default fallback: if no explicit permissions configured for admin, full access
     if (activeRoleName === "admin" && permissionMap.size === 0) return true;
 
-    // Check parent permission if item is a child
+    const independentItems = new Set([
+      "wbs-billing-status",
+      "c1a11111-0004-4000-8000-000000000001",
+    ]);
+    const isIndependentItem = independentItems.has(lower) || independentItems.has(itemId);
+
+    // Check parent permission if item is a child (unless independently managed)
     const parent = parentMap[itemId] || parentMap[lower];
-    if (parent && !canView(parent)) {
+    if (parent && !isIndependentItem && !canView(parent)) {
       return false;
     }
 
@@ -485,11 +492,18 @@ export function PermissionProvider({ children }: { children: ReactNode }) {
     // If item is a child, it cannot have manage access if its parent does not have manage access,
     // EXCEPT for Project Detail and Team Dashboard child tabs/submodules whose manage access is configured independently
     const parent = parentMap[itemId] || parentMap[lower];
+    const independentItems = new Set([
+      "wbs-billing-status",
+      "c1a11111-0004-4000-8000-000000000001",
+    ]);
+    const isIndependentItem = independentItems.has(lower) || independentItems.has(itemId);
     const independentContainers = new Set([
       "project-detail",
       "b8f7c125-0e5b-4e3d-98e3-542638fa0b21",
       "project-overview",
       "c1a11111-0001-4000-8000-000000000001",
+      "project-wbs",
+      "c1a11111-0001-4000-8000-000000000002",
       "project-health",
       "c1a11111-0001-4000-8000-000000000005",
       "my-team",
@@ -503,7 +517,7 @@ export function PermissionProvider({ children }: { children: ReactNode }) {
     const isIndependentDescendant =
       parent && (independentContainers.has(parent) || independentContainers.has(parentMap[parent]));
 
-    if (parent && !isIndependentDescendant && !canManage(parent)) {
+    if (parent && !isIndependentItem && !isIndependentDescendant && !canManage(parent)) {
       return false;
     }
 

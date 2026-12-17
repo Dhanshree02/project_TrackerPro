@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using PMS.API.Modules.Catalogs.Models;
+using PMS.API.Modules.Users.Models;
 
 namespace PMS.API.Infrastructure.Persistence.Seeding;
 
@@ -193,6 +194,89 @@ public static class ModuleCatalogSync
             };
             db.Tabs.Add(row);
             byCode[seed.Code] = row;
+        }
+
+        await db.SaveChangesAsync(ct);
+        await EnsureWbsBillingStatusTabAsync(db, ct);
+    }
+
+    private static readonly Guid ProjectWbsTabId = Guid.Parse("c1a11111-0001-4000-8000-000000000002");
+    private static readonly Guid WbsBillingStatusTabId = Guid.Parse("c1a11111-0004-4000-8000-000000000001");
+
+    private static async Task EnsureWbsBillingStatusTabAsync(AppDbContext db, CancellationToken ct)
+    {
+        var wbsTab = await db.Tabs.IgnoreQueryFilters()
+            .FirstOrDefaultAsync(t => t.Id == ProjectWbsTabId || t.Code.ToLower() == "project-wbs", ct);
+        if (wbsTab is null) return;
+
+        var billingTab = await db.Tabs.IgnoreQueryFilters()
+            .FirstOrDefaultAsync(t => t.Id == WbsBillingStatusTabId || t.Code.ToLower() == "wbs-billing-status", ct);
+        if (billingTab is null)
+        {
+            billingTab = new MstTab
+            {
+                Id = WbsBillingStatusTabId,
+                Code = "wbs-billing-status",
+                Name = "Billing Status",
+                SortOrder = 10,
+                IsActive = true,
+                TabId = wbsTab.Id,
+            };
+            db.Tabs.Add(billingTab);
+            await db.SaveChangesAsync(ct);
+        }
+        else
+        {
+            var dirty = false;
+            if (!billingTab.IsActive || billingTab.DeletedAtUtc is not null)
+            {
+                billingTab.IsActive = true;
+                billingTab.DeletedAtUtc = null;
+                dirty = true;
+            }
+            if (billingTab.TabId != wbsTab.Id)
+            {
+                billingTab.TabId = wbsTab.Id;
+                dirty = true;
+            }
+            if (dirty) await db.SaveChangesAsync(ct);
+        }
+
+        // Seed initial Billing Status permissions once so existing roles preserve prior behavior
+        // without overwriting future Admin changes or newly added roles.
+        var alreadySeeded = await db.RolePermissions.IgnoreQueryFilters()
+            .AnyAsync(p => p.ItemId == billingTab.Id, ct);
+        if (alreadySeeded) return;
+
+        var roles = await db.Roles.IgnoreQueryFilters()
+            .Where(r => r.DeletedAtUtc == null && r.IsActive)
+            .ToListAsync(ct);
+
+        var wbsViewRoleIds = (await db.RolePermissions.IgnoreQueryFilters()
+            .Where(p => p.ItemId == wbsTab.Id && (p.CanView == 1 || p.CanManage == 1))
+            .Select(p => p.RoleId)
+            .ToListAsync(ct))
+            .ToHashSet();
+
+        foreach (var role in roles)
+        {
+            if (string.Equals(role.Name, "Admin", StringComparison.OrdinalIgnoreCase)) continue;
+
+            var isAccounts = string.Equals(role.Name, "Accounts", StringComparison.OrdinalIgnoreCase);
+            var canViewWbs = wbsViewRoleIds.Contains(role.Id);
+            if (!isAccounts && !canViewWbs) continue;
+
+            db.RolePermissions.Add(new RolePermission
+            {
+                RoleId = role.Id,
+                ItemId = billingTab.Id,
+                ItemType = "tab",
+                CanView = 1,
+                CanManage = isAccounts ? (short)1 : (short)0,
+                DefaultCanView = 1,
+                DefaultCanManage = isAccounts ? (short)1 : (short)0,
+                CreatedAtUtc = DateTime.UtcNow,
+            });
         }
 
         await db.SaveChangesAsync(ct);

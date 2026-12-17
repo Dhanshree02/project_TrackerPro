@@ -5,6 +5,7 @@ public static class RbacCatalogCodes
     public const string Projects = "projects";
     public const string ProjectDetail = "project-detail";
     public const string ProjectWbs = "project-wbs";
+    public const string WbsBillingStatus = "wbs-billing-status";
     public const string ProjectTeam = "project-team";
     public const string ProjectTasks = "project-tasks";
     public const string ProjectHealth = "project-health";
@@ -77,6 +78,7 @@ public static class RbacCatalogCodes
         // Project Detail Tabs
         ["project-overview"] = Guid.Parse("c1a11111-0001-4000-8000-000000000001"),
         ["project-wbs"] = Guid.Parse("c1a11111-0001-4000-8000-000000000002"),
+        ["wbs-billing-status"] = Guid.Parse("c1a11111-0004-4000-8000-000000000001"),
         ["project-team"] = Guid.Parse("c1a11111-0001-4000-8000-000000000003"),
         ["project-tasks"] = Guid.Parse("c1a11111-0001-4000-8000-000000000004"),
         ["project-health"] = Guid.Parse("c1a11111-0001-4000-8000-000000000005"),

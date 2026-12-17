@@ -186,8 +186,11 @@ public sealed class UserService(
     public async Task<RoleDto> CreateRoleAsync(CreateRoleRequest request, CancellationToken ct = default)
     {
         var key = NormalizeRoleKey(request.Name);
-        if (await db.Roles.AnyAsync(r => r.Name == key, ct))
-            throw new ConflictException($"A role with key '{key}' already exists.");
+        var displayName = string.IsNullOrWhiteSpace(request.DisplayName) ? key : request.DisplayName.Trim();
+        if (await db.Roles.AnyAsync(
+                r => r.Name.ToLower() == key.ToLower() || r.DisplayName.ToLower() == displayName.ToLower(),
+                ct))
+            throw new ConflictException($"A role named '{displayName}' already exists.");
 
         if (request.CloneFromRoleId is { } sourceId)
         {

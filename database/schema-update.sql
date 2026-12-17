@@ -216,4 +216,59 @@ ALTER TABLE project.tbl_resource_allocation_requests
 UPDATE master.mst_tabs SET "Name" = 'My Peers' WHERE "Code" = 'my-team' AND "Name" = 'My Team';
 UPDATE master.mst_tabs SET "Name" = 'Direct Reportees' WHERE "Code" = 'my-reportees' AND "Name" = 'My Reportees';
 
+-- Project -> WBS -> Billing Status independent permission tab
+INSERT INTO master.mst_tabs (
+    "Id", "Code", "Name", "SortOrder", "IsActive", "TabId", "CreatedAtUtc"
+)
+SELECT
+    'c1a11111-0004-4000-8000-000000000001'::uuid,
+    'wbs-billing-status',
+    'Billing Status',
+    10,
+    true,
+    'c1a11111-0001-4000-8000-000000000002'::uuid,
+    now()
+WHERE EXISTS (
+    SELECT 1 FROM master.mst_tabs
+    WHERE "Id" = 'c1a11111-0001-4000-8000-000000000002'::uuid
+)
+AND NOT EXISTS (
+    SELECT 1 FROM master.mst_tabs
+    WHERE "Id" = 'c1a11111-0004-4000-8000-000000000001'::uuid
+       OR lower("Code") = 'wbs-billing-status'
+);
+
+INSERT INTO auth.tbl_role_permissions (
+    "Id", "RoleId", "ItemId", "ItemType",
+    "CanView", "CanManage", "DefaultCanView", "DefaultCanManage",
+    "CreatedAtUtc"
+)
+SELECT
+    md5(r."Id"::text || ':c1a11111-0004-4000-8000-000000000001')::uuid,
+    r."Id",
+    'c1a11111-0004-4000-8000-000000000001'::uuid,
+    'tab',
+    1,
+    CASE WHEN lower(r."Name") = 'accounts' THEN 1 ELSE 0 END,
+    1,
+    CASE WHEN lower(r."Name") = 'accounts' THEN 1 ELSE 0 END,
+    now()
+FROM auth.tbl_roles r
+WHERE r."DeletedAtUtc" IS NULL
+  AND r."IsActive" = true
+  AND lower(r."Name") <> 'admin'
+  AND NOT EXISTS (
+      SELECT 1 FROM auth.tbl_role_permissions rp
+      WHERE rp."ItemId" = 'c1a11111-0004-4000-8000-000000000001'::uuid
+  )
+  AND (
+      lower(r."Name") = 'accounts'
+      OR EXISTS (
+          SELECT 1 FROM auth.tbl_role_permissions wbs
+          WHERE wbs."RoleId" = r."Id"
+            AND wbs."ItemId" = 'c1a11111-0001-4000-8000-000000000002'::uuid
+            AND (wbs."CanView" = 1 OR wbs."CanManage" = 1)
+      )
+  );
+
 COMMIT;
