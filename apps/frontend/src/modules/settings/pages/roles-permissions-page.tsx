@@ -1,5 +1,4 @@
-import { Fragment, useEffect, useMemo, useState, useCallback } from "react";
-import { DisclosureTriangleIcon } from "@/components/disclosure-controls";
+import { useEffect, useMemo, useState, useCallback } from "react";
 import {
   ChevronRight,
   ChevronLeft,
@@ -9,7 +8,6 @@ import {
   Save,
   Check,
   Loader2,
-  Info,
   Search,
   X,
   ShieldCheck,
@@ -17,6 +15,7 @@ import {
   ArrowRight,
   AlertTriangle,
   History,
+  Plus,
 } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
@@ -27,7 +26,7 @@ import { RowsPerPageSelect } from "@/components/rows-per-page-select";
 import { Avatar } from "@/components/pills";
 import { paginateSlice, paginationRange, totalPageCount } from "@/lib/pagination";
 import { loadEmployeePersonas } from "@/lib/employee-personas";
-import { fetchSidebarModules, type SidebarModule, type SidebarSubModule, type SidebarTab, type SidebarWidget } from "@/lib/api/catalogs";
+import { fetchSidebarModules, type SidebarModule } from "@/lib/api/catalogs";
 import {
   fetchRoles,
   fetchRolePermissions,
@@ -38,124 +37,28 @@ import {
   resetUserRoleAccess,
   resetAllUserRoleAccess,
   type ApiRole,
-  type ApiRolePermission,
   type ApiUserRoleAccess,
 } from "@/lib/api/users";
 import { cn } from "@/lib/utils";
 import { SegmentedControl } from "@/components/ui/segmented-control";
-
-type ModuleAccess = "view" | "view-manage";
-type AccessKind = "module" | "submodule" | "widget" | "tab";
-
-const kindLabel: Record<AccessKind, string> = {
-  module: "Module",
-  submodule: "Sub module",
-  widget: "Widget",
-  tab: "Tab",
-};
-
-const kindBubble: Record<AccessKind, string> = {
-  module: "border-primary/30 bg-primary/10 text-primary",
-  submodule: "border-chart-3/30 bg-chart-3/15 text-chart-3",
-  widget: "border-warning/40 bg-warning/15 text-warning",
-  tab: "border-success/30 bg-success/15 text-success",
-};
-
-type AccessRow = {
-  id: string;
-  name: string;
-  sortOrder: number;
-  kind: AccessKind;
-  children: AccessRow[];
-};
-
-function byCatalogOrder<T extends { sortOrder: number; name: string }>(rows: T[]) {
-  return [...rows].sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
-}
-
-function tabRows(rows: SidebarTab[]): AccessRow[] {
-  return byCatalogOrder(rows).map((row) => ({
-    id: row.id,
-    name: row.name,
-    sortOrder: row.sortOrder,
-    kind: "tab",
-    children: tabRows(row.children ?? []),
-  }));
-}
-
-function submoduleRows(rows: SidebarSubModule[]): AccessRow[] {
-  return byCatalogOrder(rows).map((row) => ({
-    id: row.id,
-    name: row.name,
-    sortOrder: row.sortOrder,
-    kind: "submodule",
-    children: [...submoduleRows(row.children ?? []), ...tabRows(row.tabs ?? [])],
-  }));
-}
-
-function widgetRows(rows: SidebarWidget[]): AccessRow[] {
-  return byCatalogOrder(rows).map((row) => ({
-    id: row.id,
-    name: row.name,
-    sortOrder: row.sortOrder,
-    kind: "widget",
-    children: [],
-  }));
-}
-
-function moduleRows(modules: SidebarModule[]): AccessRow[] {
-  return byCatalogOrder(modules).map((module) => ({
-    id: module.id,
-    name: module.name,
-    sortOrder: module.sortOrder,
-    kind: "module",
-    children: [
-      ...submoduleRows(module.subModules ?? []),
-      ...widgetRows(module.widgets ?? []),
-      ...tabRows(module.tabs ?? []),
-    ],
-  }));
-}
-
-function locateRow(
-  rows: AccessRow[],
-  id: string,
-  parent: AccessRow | null = null,
-): { row: AccessRow; parent: AccessRow | null } | null {
-  for (const row of rows) {
-    if (row.id === id) return { row, parent };
-    const nested = locateRow(row.children, id, row);
-    if (nested) return nested;
-  }
-  return null;
-}
-
-function descendantIds(row: AccessRow): string[] {
-  return row.children.flatMap((child) => [child.id, ...descendantIds(child)]);
-}
-
-function isViewOnlyRow(row?: AccessRow | null, parent?: AccessRow | null | string): boolean {
-  if (!row) return false;
-  const pName = typeof parent === "string" ? parent : parent?.name ?? "";
-  const isEmployeeDetailTab = row.kind === "tab" && pName.toLowerCase() === "employee detail";
-  const isExitSummary = row.kind === "submodule" && row.name.toLowerCase() === "exit summary";
-  const isHealthAlerts = pName.toLowerCase() === "health" && row.name.toLowerCase() === "alerts";
-  const isHealthEscalations = pName.toLowerCase() === "health" && (row.name.toLowerCase() === "escalations" || row.name.toLowerCase() === "escalation");
-  const isMyTeamTab = row.kind === "tab" && pName.toLowerCase() === "team dashboard" && (row.name.toLowerCase() === "my team" || row.name.toLowerCase() === "my peers");
-  return isEmployeeDetailTab || isExitSummary || isHealthAlerts || isHealthEscalations || isMyTeamTab;
-}
-
-function isViewManageOnlyRow(row?: AccessRow | null, parent?: AccessRow | null | string): boolean {
-  if (!row) return false;
-  const pName = typeof parent === "string" ? parent : parent?.name ?? "";
-  const isTimesheetTab = row.kind === "tab" && pName.toLowerCase() === "timesheets";
-  const isTimesheetsSubmodule = row.kind === "submodule" && row.name.toLowerCase() === "timesheets";
-  return isTimesheetTab || isTimesheetsSubmodule;
-}
+import {
+  AccessRows,
+  applyAccessChange,
+  buildRolePermissionsPayload,
+  filterConfigurableSidebarModules,
+  isViewManageOnlyRow,
+  isViewOnlyRow,
+  locateRow,
+  moduleRows,
+  type ModuleAccess,
+} from "@/modules/settings/components/rbac/rbac-access-matrix";
+import { CreateRbacRoleDialog } from "@/modules/settings/components/rbac/create-rbac-role-dialog";
 
 export function RolesPermissionsPage() {
   const { isAdminLogin } = useRoleContext();
   const [activityLogsOpen, setActivityLogsOpen] = useState(false);
+  const [createRoleOpen, setCreateRoleOpen] = useState(false);
+  const [createRoleInitialName, setCreateRoleInitialName] = useState("");
   const [activeTab, setActiveTab] = useState<"rolewise" | "userwise">("rolewise");
   const [roles, setRoles] = useState<ApiRole[]>([]);
   const [modules, setModules] = useState<SidebarModule[]>([]);
@@ -186,14 +89,7 @@ export function RolesPermissionsPage() {
           ),
         );
         // Exclude Settings module from the Roles & Permissions matrix table to prevent access looping
-        setModules(
-          moduleRows.filter(
-            (m) =>
-              m.code?.toLowerCase() !== "settings" &&
-              m.name?.toLowerCase() !== "settings" &&
-              m.id !== "fcb69b3e-e5aa-49bb-921f-7793f0a8c90d",
-          ),
-        );
+        setModules(filterConfigurableSidebarModules(moduleRows));
       })
       .catch(() => {
         if (!cancelled) setError("Could not load roles and modules.");
@@ -298,49 +194,9 @@ export function RolesPermissionsPage() {
   const setAccess = (moduleId: string, access: ModuleAccess | null) => {
     if (!roleId) return;
     setAccessByRole((prev) => {
-      const current = { ...(prev[roleId] ?? {}) };
-      const located = locateRow(rows, moduleId);
-      const viewOnly = isViewOnlyRow(located?.row, located?.parent);
-      const manageOnly = isViewManageOnlyRow(located?.row, located?.parent);
-      if (viewOnly && access === "view-manage") {
-        access = "view";
-      }
-      if (manageOnly && access === "view") {
-        access = "view-manage";
-      }
-      const parentAccess = located?.parent ? current[located.parent.id] : undefined;
-      const isTimesheetsUnderMyTeam =
-        located?.row.kind === "submodule" &&
-        located.row.name.toLowerCase() === "timesheets" &&
-        located.parent?.name.toLowerCase() === "my team";
-
-      if (access !== null && located?.parent) {
-        if (!parentAccess) return prev;
-        if (access === "view-manage" && parentAccess !== "view-manage" && !isTimesheetsUnderMyTeam) {
-          return prev;
-        }
-      }
-      if (access === null) {
-        delete current[moduleId];
-        if (located) {
-          for (const id of descendantIds(located.row)) delete current[id];
-        }
-      } else {
-        current[moduleId] = access;
-        if (access === "view" && located) {
-          for (const id of descendantIds(located.row)) {
-            if (current[id] === "view-manage") {
-              const childLoc = locateRow(rows, id);
-              if (isViewManageOnlyRow(childLoc?.row, childLoc?.parent)) {
-                delete current[id];
-              } else {
-                current[id] = "view";
-              }
-            }
-          }
-        }
-      }
-      return { ...prev, [roleId]: current };
+      const next = applyAccessChange(prev[roleId] ?? {}, rows, moduleId, access);
+      if (!next) return prev;
+      return { ...prev, [roleId]: next };
     });
   };
 
@@ -406,18 +262,7 @@ export function RolesPermissionsPage() {
 
     try {
       const current = accessByRole[roleId] ?? {};
-      const payload: ApiRolePermission[] = Object.entries(current).map(([itemId, access]) => {
-        const located = locateRow(rows, itemId);
-        const viewOnly = isViewOnlyRow(located?.row, located?.parent);
-        const manageOnly = isViewManageOnlyRow(located?.row, located?.parent);
-        const effectiveAccess = viewOnly && access === "view-manage" ? "view" : manageOnly ? "view-manage" : access;
-        return {
-          itemId,
-          itemType: located?.row.kind ?? "module",
-          canView: effectiveAccess === "view" || effectiveAccess === "view-manage" ? 1 : 0,
-          canManage: effectiveAccess === "view-manage" ? 1 : 0,
-        };
-      });
+      const payload = buildRolePermissionsPayload(rows, current);
 
       await saveRolePermissions(roleId, payload);
       setSavedAccessByRole((prev) => ({ ...prev, [roleId]: { ...current } }));
@@ -461,370 +306,158 @@ export function RolesPermissionsPage() {
 
         {activeTab === "rolewise" ? (
           <div className="mx-auto max-w-4xl space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-          <div className="w-full max-w-sm">
-            <SearchableSelect
-              id="rbac-role"
-              label="RBAC Role"
-              options={roleOptions}
-              value={roleId}
-              onChange={setRoleId}
-              placeholder={loading ? "Loading roles…" : "Select an RBAC role"}
-              disabled={loading || roleOptions.length === 0}
-              clearable
-            />
-          </div>
-
-          <div className="flex items-center gap-2.5">
-            {saveSuccess && (
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 rounded-md px-2.5 py-1.5">
-                <Check className="size-3.5" />
-                Saved
-              </span>
-            )}
-            <button
-              type="button"
-              onClick={handleResetToBaseline}
-              disabled={!roleId || saving || permissionsLoading}
-              title="Reset all permissions for this role back to the default baseline"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3.5 py-2 text-xs font-semibold text-muted-foreground hover:text-foreground hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40 transition-colors shadow-2xs"
-            >
-              <RotateCcw className="size-3.5 text-muted-foreground" />
-              Reset to Baseline
-            </button>
-            <button
-              type="button"
-              onClick={handleReset}
-              disabled={!roleId || !hasUnsavedChanges || saving || permissionsLoading}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3.5 py-2 text-xs font-semibold text-foreground hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40 transition-colors shadow-2xs"
-            >
-              <RotateCcw className="size-3.5" />
-              Reset
-            </button>
-            <button
-              type="button"
-              onClick={handleSave}
-              disabled={!roleId || !hasUnsavedChanges || saving || permissionsLoading}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-40 transition-colors shadow-2xs"
-            >
-              {saving ? <Loader2 className="size-3.5 animate-spin" /> : <Save className="size-3.5" />}
-              {saving ? "Saving…" : "Save Changes"}
-            </button>
-          </div>
-        </div>
-
-        {error && <p className="text-sm text-destructive">{error}</p>}
-
-        <div className="w-full overflow-hidden rounded-lg border border-border bg-card">
-          <table className="w-full table-fixed text-sm">
-            <colgroup>
-              <col style={{ width: "46%" }} />
-              <col style={{ width: "16%" }} />
-              <col style={{ width: "19%" }} />
-              <col style={{ width: "19%" }} />
-            </colgroup>
-            <thead className="app-columns-head">
-              <tr className="border-b border-border bg-card/95 text-left text-xs text-muted-foreground">
-                <th className="px-4 py-3 font-medium text-foreground">Module</th>
-                <th className="px-4 py-3 font-medium text-foreground">Type</th>
-                <th className="px-4 py-3 text-center font-medium text-foreground">Only view</th>
-                <th className="px-4 py-3 text-center font-medium text-foreground">View + Manage</th>
-              </tr>
-            </thead>
-            <tbody>
-              {(loading || permissionsLoading) && (
-                <tr>
-                  <td colSpan={4} className="px-4 py-8 text-center text-muted-foreground">
-                    <span className="inline-flex items-center gap-2">
-                      <Loader2 className="size-4 animate-spin text-primary" />
-                      {loading ? "Loading modules…" : "Loading permissions…"}
-                    </span>
-                  </td>
-                </tr>
-              )}
-              {!loading && !permissionsLoading && modules.length === 0 && (
-                <tr>
-                  <td colSpan={4} className="px-4 py-8 text-center text-muted-foreground">
-                    No modules are in the catalog.
-                  </td>
-                </tr>
-              )}
-              {!permissionsLoading && (
-                <AccessRows
-                  rows={rows}
-                  depth={0}
-                  roleId={roleId}
-                  parentAccess={null}
-                  parentName=""
-                  openIds={openIds}
-                  selectedAccess={selectedAccess}
-                  defaultAccess={selectedDefault}
-                  saving={saving}
-                  onToggle={toggleOpen}
-                  onSetAccess={setAccess}
-                />
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    ) : (
-      <UserwiseAccessView />
-    )}
-  </div>
-  {isAdminLogin && (
-    <ModuleActivityLogsModal
-      open={activityLogsOpen}
-      onOpenChange={setActivityLogsOpen}
-      module="settings"
-      title="Settings Activity Logs"
-      subtitle="Audit trail of roles, permissions, users, masters, and holiday calendar changes."
-    />
-  )}
-</AppShell>
-  );
-}
-
-function AccessRows({
-  rows,
-  depth,
-  roleId,
-  parentAccess,
-  parentName,
-  openIds,
-  selectedAccess,
-  defaultAccess,
-  saving,
-  onToggle,
-  onSetAccess,
-}: {
-  rows: AccessRow[];
-  depth: number;
-  roleId: string;
-  parentAccess: ModuleAccess | null;
-  parentName: string;
-  openIds: Record<string, boolean>;
-  selectedAccess: Record<string, ModuleAccess>;
-  defaultAccess: Record<string, ModuleAccess>;
-  saving?: boolean;
-  onToggle: (id: string) => void;
-  onSetAccess: (id: string, access: ModuleAccess | null) => void;
-}) {
-  return rows.map((row) => {
-    const isChild = depth > 0;
-    const isDashboardModule = row.kind === "module" && row.name.toLowerCase() === "dashboard";
-    const isWidget = row.kind === "widget";
-    const viewOnly = isViewOnlyRow(row, parentName);
-    const manageOnly = isViewManageOnlyRow(row, parentName);
-    const access = viewOnly && selectedAccess[row.id] === "view-manage" ? "view" : selectedAccess[row.id];
-    const hasChildren = row.children.length > 0;
-    const open = hasChildren && !!openIds[row.id];
-
-    // Baseline default for this row
-    const baseline = defaultAccess[row.id] ?? null;
-    const baselineLabel =
-      baseline === "view-manage"
-        ? "Default: View + Manage"
-        : baseline === "view"
-          ? "Default: Only View"
-          : "Default: No Access";
-
-    // Core rule: Dashboard, widgets, Employee Detail tabs, and Exit Summary do not support View + Manage
-    const viewManageSupported = !isDashboardModule && !isWidget && !viewOnly;
-
-    // View radio button supported: false if manageOnly (Timesheets tabs & Timesheets submodule)
-    const viewSupported = !manageOnly;
-
-    // View radio button disabled rules
-    const viewDisabled = !roleId || !!saving || (isChild && !parentAccess) || !viewSupported;
-
-    const isTimesheetsUnderMyTeam =
-      row.kind === "submodule" &&
-      row.name.toLowerCase() === "timesheets" &&
-      parentName.toLowerCase() === "my team";
-
-    // Manage radio button disabled rules
-    const manageDisabled =
-      !roleId ||
-      !!saving ||
-      !viewManageSupported ||
-      (isChild && parentAccess !== "view-manage" && !isTimesheetsUnderMyTeam);
-
-    return (
-      <Fragment key={row.id}>
-        <tr className="border-b border-border last:border-b-0">
-          <td
-            className={cn("min-w-0 overflow-hidden py-2.5 pr-4 text-foreground", depth === 0 ? "font-medium" : "font-normal")}
-            style={{ paddingLeft: 12 + depth * 28 }}
-          >
-            <span className="flex min-w-0 items-center gap-1.5">
-              {hasChildren ? (
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+              <div className="flex w-full max-w-md items-end gap-2">
+                <div className="flex-1 min-w-0">
+                  <SearchableSelect
+                    id="rbac-role"
+                    label="RBAC Role"
+                    options={roleOptions}
+                    value={roleId}
+                    onChange={setRoleId}
+                    onCreate={async (name) => {
+                      setCreateRoleInitialName(name);
+                      setCreateRoleOpen(true);
+                    }}
+                    placeholder={loading ? "Loading roles…" : "Select an RBAC role"}
+                    disabled={loading || roleOptions.length === 0}
+                    clearable
+                  />
+                </div>
                 <button
                   type="button"
-                  aria-expanded={open}
-                  aria-label={open ? `Hide rows under ${row.name}` : `Show rows under ${row.name}`}
-                  onClick={() => onToggle(row.id)}
-                  className="inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+                  onClick={() => {
+                    setCreateRoleInitialName("");
+                    setCreateRoleOpen(true);
+                  }}
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-xs font-semibold text-foreground hover:bg-muted transition-colors shadow-2xs"
                 >
-                  <DisclosureTriangleIcon expanded={open} className="size-4" />
+                  <Plus className="size-3.5" />
+                  New Role
                 </button>
-              ) : (
-                <span className="size-6 shrink-0" aria-hidden />
-              )}
-              <span className="min-w-0 truncate">{row.name}</span>
-              {roleId && (
-                <span
-                  title={baselineLabel}
-                  aria-label={baselineLabel}
-                  className="inline-flex items-center justify-center text-muted-foreground/50 hover:text-muted-foreground transition-colors cursor-default"
+              </div>
+
+              <div className="flex items-center gap-2.5">
+                {saveSuccess && (
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 rounded-md px-2.5 py-1.5">
+                    <Check className="size-3.5" />
+                    Saved
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={handleResetToBaseline}
+                  disabled={!roleId || saving || permissionsLoading}
+                  title="Reset all permissions for this role back to the default baseline"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3.5 py-2 text-xs font-semibold text-muted-foreground hover:text-foreground hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40 transition-colors shadow-2xs"
                 >
-                  <Info className="size-3" />
-                </span>
-              )}
-            </span>
-          </td>
-          <td className="px-4 py-3">
-            <span
-              className={cn(
-                "inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium leading-none",
-                kindBubble[row.kind],
-              )}
-            >
-              {kindLabel[row.kind]}
-            </span>
-          </td>
-          <td
-            className={cn(
-              "px-4 py-3 text-center",
-              !viewSupported || viewDisabled ? "cursor-not-allowed" : "cursor-pointer",
-            )}
-            onClick={() => {
-              if (!viewSupported || viewDisabled) return;
-              if (access === "view") onSetAccess(row.id, null);
-              else onSetAccess(row.id, "view");
-            }}
-          >
-            {viewSupported ? (
-              <AccessRadio
-                checked={access === "view"}
-                disabled={viewDisabled}
-                label={`Only view for ${row.name}`}
-                title={viewDisabled && parentName ? `Give ${parentName} access first` : undefined}
-                onChange={() => onSetAccess(row.id, "view")}
-                onClear={() => onSetAccess(row.id, null)}
-              />
-            ) : (
-              <span className="text-xs text-muted-foreground/60 select-none">—</span>
-            )}
-          </td>
-          <td
-            className={cn(
-              "px-4 py-3 text-center",
-              !viewManageSupported || manageDisabled ? "cursor-not-allowed" : "cursor-pointer",
-            )}
-            onClick={() => {
-              if (!viewManageSupported || manageDisabled) return;
-              if (access === "view-manage") onSetAccess(row.id, null);
-              else onSetAccess(row.id, "view-manage");
-            }}
-          >
-            {viewManageSupported ? (
-              <AccessRadio
-                checked={access === "view-manage"}
-                disabled={manageDisabled}
-                label={`View and manage for ${row.name}`}
-                title={
-                  manageDisabled && parentName
-                    ? parentAccess
-                      ? `View + Manage on ${parentName} is required`
-                      : `Give ${parentName} access first`
-                    : undefined
-                }
-                onChange={() => onSetAccess(row.id, "view-manage")}
-                onClear={() => onSetAccess(row.id, null)}
-              />
-            ) : (
-              <span className="text-xs text-muted-foreground/60 select-none">—</span>
-            )}
-          </td>
-        </tr>
-        {open && (
-          <AccessRows
-            rows={row.children}
-            depth={depth + 1}
-            roleId={roleId}
-            parentAccess={access ?? null}
-            parentName={row.name}
-            openIds={openIds}
-            selectedAccess={selectedAccess}
-            defaultAccess={defaultAccess}
-            saving={saving}
-            onToggle={onToggle}
-            onSetAccess={onSetAccess}
-          />
+                  <RotateCcw className="size-3.5 text-muted-foreground" />
+                  Reset to Baseline
+                </button>
+                <button
+                  type="button"
+                  onClick={handleReset}
+                  disabled={!roleId || !hasUnsavedChanges || saving || permissionsLoading}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3.5 py-2 text-xs font-semibold text-foreground hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40 transition-colors shadow-2xs"
+                >
+                  <RotateCcw className="size-3.5" />
+                  Reset
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSave}
+                  disabled={!roleId || !hasUnsavedChanges || saving || permissionsLoading}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-40 transition-colors shadow-2xs"
+                >
+                  {saving ? <Loader2 className="size-3.5 animate-spin" /> : <Save className="size-3.5" />}
+                  {saving ? "Saving…" : "Save Changes"}
+                </button>
+              </div>
+            </div>
+
+            {error && <p className="text-sm text-destructive">{error}</p>}
+
+            <div className="w-full overflow-hidden rounded-lg border border-border bg-card">
+              <table className="w-full table-fixed text-sm">
+                <colgroup>
+                  <col style={{ width: "46%" }} />
+                  <col style={{ width: "16%" }} />
+                  <col style={{ width: "19%" }} />
+                  <col style={{ width: "19%" }} />
+                </colgroup>
+                <thead className="app-columns-head">
+                  <tr className="border-b border-border bg-card/95 text-left text-xs text-muted-foreground">
+                    <th className="px-4 py-3 font-medium text-foreground">Module</th>
+                    <th className="px-4 py-3 font-medium text-foreground">Type</th>
+                    <th className="px-4 py-3 text-center font-medium text-foreground">Only view</th>
+                    <th className="px-4 py-3 text-center font-medium text-foreground">View + Manage</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(loading || permissionsLoading) && (
+                    <tr>
+                      <td colSpan={4} className="px-4 py-8 text-center text-muted-foreground">
+                        <span className="inline-flex items-center gap-2">
+                          <Loader2 className="size-4 animate-spin text-primary" />
+                          {loading ? "Loading modules…" : "Loading permissions…"}
+                        </span>
+                      </td>
+                    </tr>
+                  )}
+                  {!loading && !permissionsLoading && modules.length === 0 && (
+                    <tr>
+                      <td colSpan={4} className="px-4 py-8 text-center text-muted-foreground">
+                        No modules are in the catalog.
+                      </td>
+                    </tr>
+                  )}
+                  {!permissionsLoading && (
+                    <AccessRows
+                      rows={rows}
+                      depth={0}
+                      roleId={roleId}
+                      parentAccess={null}
+                      parentName=""
+                      openIds={openIds}
+                      selectedAccess={selectedAccess}
+                      defaultAccess={selectedDefault}
+                      saving={saving}
+                      onToggle={toggleOpen}
+                      onSetAccess={setAccess}
+                    />
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : (
+          <UserwiseAccessView />
         )}
-      </Fragment>
-    );
-  });
-}
-
-function AccessRadio({
-  checked,
-  disabled,
-  label,
-  title,
-  onChange,
-  onClear,
-}: {
-  checked: boolean;
-  disabled: boolean;
-  label: string;
-  title?: string;
-  onChange: () => void;
-  onClear: () => void;
-}) {
-  const handleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
-    e.stopPropagation();
-    if (disabled) return;
-    if (checked) {
-      onClear();
-    } else {
-      onChange();
-    }
-  };
-
-  const resolvedTitle = disabled
-    ? title
-    : checked
-      ? "Click to unselect"
-      : title || label;
-
-  return (
-    <button
-      type="button"
-      role="radio"
-      aria-checked={checked}
-      aria-label={label}
-      disabled={disabled}
-      title={resolvedTitle}
-      onClick={handleClick}
-      className={cn(
-        "inline-flex size-7 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
-        disabled ? "cursor-not-allowed opacity-40" : "cursor-pointer hover:bg-muted/70",
+      </div>
+      {isAdminLogin && (
+        <ModuleActivityLogsModal
+          open={activityLogsOpen}
+          onOpenChange={setActivityLogsOpen}
+          module="settings"
+          title="Settings Activity Logs"
+          subtitle="Audit trail of roles, permissions, users, masters, and holiday calendar changes."
+        />
       )}
-    >
-      <span
-        className={cn(
-          "size-4 rounded-full border transition-all flex items-center justify-center",
-          checked
-            ? "border-primary text-primary"
-            : "border-muted-foreground/40 hover:border-primary/70",
-          disabled && "border-muted-foreground/30 opacity-40",
-        )}
-      >
-        {checked && <span className="size-2 rounded-full bg-primary" />}
-      </span>
-    </button>
+      <CreateRbacRoleDialog
+        open={createRoleOpen}
+        initialName={createRoleInitialName}
+        existingRoles={roles}
+        onOpenChange={setCreateRoleOpen}
+        onCreated={async (created) => {
+          setRoles((prev) =>
+            [...prev.filter((r) => r.id !== created.id), created].sort((a, b) =>
+              (a.displayName || a.name).localeCompare(b.displayName || b.name),
+            ),
+          );
+          setRoleId(created.id);
+        }}
+      />
+    </AppShell>
   );
 }
 

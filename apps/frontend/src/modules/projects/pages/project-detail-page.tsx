@@ -2114,13 +2114,19 @@ export function ProjectDetailPage() {
     "Activity Logs": "project-detail",
   };
 
+  const canViewBillingStatusTab = isAdmin || isDhanshree || canView("wbs-billing-status");
+
   const visibleTabs: Tab[] = (
     isEmployee
       ? (["Team", "Tasks", "Health"] as Tab[])
       : isAccounts
         ? (["Overview", "WBS"] as Tab[])
         : ([...tabs] as Tab[])
-  ).filter((t) => (t === "Activity Logs" ? isAdminLogin : (isAdmin || isDhanshree || (isAccounts && t === "WBS") || canView(tabCodes[t]))));
+  ).filter((t) =>
+    t === "Activity Logs"
+      ? isAdminLogin
+      : isAdmin || isDhanshree || (t === "WBS" && (isAccounts || canViewBillingStatusTab)) || canView(tabCodes[t]),
+  );
 
   const useDhWorkspace = isDhanshree || isPmFamily || isPmoFamily || isSales;
 
@@ -20211,12 +20217,15 @@ function WbsPrerequisiteSection({
 
   const knownPeople = useDhStore((s) => s.knownPeople);
 
-  const { user, isSales, isViewOnly, isAccounts } = useRoleContext();
+  const { user, isAdmin, isDhanshree, isSales, isViewOnly } = useRoleContext();
+
+  const { canView, canManage } = usePermissions();
 
   const effectiveReadOnly = readOnly || isViewOnly;
 
-  // Billing Status is updated strictly by Accounts; PMO and other roles see it as read-only text/badge.
-  const canEditBillingStatus = !isViewOnly && isAccounts;
+  // Billing Status permissions are managed independently under Settings -> Roles & Permissions -> Project -> WBS.
+  const canViewBillingStatus = isAdmin || isDhanshree || canView("wbs-billing-status");
+  const canEditBillingStatus = !isViewOnly && (isAdmin || isDhanshree || canManage("wbs-billing-status"));
 
   const renderBillingStatusBadge = (statusValue?: string | null) => {
     const label = statusValue || "Advance Pending";
@@ -21101,7 +21110,7 @@ function WbsPrerequisiteSection({
 
                       <th className="px-3 py-2 font-bold text-center">Validation Status</th>
 
-                    <th className="px-3 py-2 font-bold text-center">Billing Status</th>
+                      {canViewBillingStatus && <th className="px-3 py-2 font-bold text-center">Billing Status</th>}
 
                       <th className="px-3 py-2 font-bold text-center">Ready to Start</th>
 
@@ -21175,244 +21184,246 @@ function WbsPrerequisiteSection({
 
                                   <Badge variant="outline" className="px-1 py-0 text-[9px] bg-blue-50 text-blue-700 border-blue-200">
 
-                                  Newly Added
-
-                                </Badge>
-
-                              )}
-
-                              {isDeleted && (
-
-                                <Badge variant="outline" className="px-1 py-0 text-[9px] bg-muted text-muted-foreground border-border">
-
-                                  Deleted
-
-                                </Badge>
-
-                              )}
-
-                            </div>
-
-                          </td>
-
-                          <td className="px-3 py-2.5 text-center align-middle">
-
-                            <SearchableSelect
-                              value={isResourceDept ? "NA" : svc.collectionStatus}
-                              disabled={effectiveReadOnly || isResourceDept || isDeleted || isReady}
-                              onChange={(value) => handleServiceChange(svc.serviceId, "collectionStatus", value)}
-                              options={isResourceDept ? ["NA"] : ["Pending To Collect", "Collected"]}
-                              clearable={false}
-                              showSearch={false}
-                            />
-
-                          </td>
-
-                          <td className="px-3 py-2.5 text-center align-middle">
-
-                            <SearchableSelect
-                              value={isResourceDept ? "NA" : svc.validationStatus}
-                              disabled={effectiveReadOnly || isResourceDept || !isCollected || isDeleted || isReady}
-                              onChange={(value) => handleServiceChange(svc.serviceId, "validationStatus", value)}
-                              options={isResourceDept ? ["NA"] : ["Pending To Validate", "Validated"]}
-                              clearable={false}
-                              showSearch={false}
-                            />
-
-                          </td>
-
-                          <td className="px-3 py-2.5 text-center align-middle">
-
-                            {canEditBillingStatus ? (
-                              <SearchableSelect
-                                value={svc.billingStatus ?? "Advance Pending"}
-                                disabled={isDeleted || isReady || (!isResourceDept && (!isCollected || !isValidated))}
-                                onChange={(value) => handleServiceChange(svc.serviceId, "billingStatus", value)}
-                                options={["Advance Pending", "Advance Received", "Advance Not Required"]}
-                                clearable={false}
-                                showSearch={false}
-                              />
-                            ) : (
-                              renderBillingStatusBadge(svc.billingStatus)
-                            )}
-
-                          </td>
-
-                          <td className="px-3 py-2.5 text-center align-middle">
-
-                            <div className="flex items-center justify-center">
-
-                              {isDeleted ? (
-
-                                <span className="text-[10px] text-muted-foreground italic">Deleted</span>
-
-                              ) : isReady ? (
-
-                                <span className="inline-flex items-center gap-1 rounded-md border border-success/30 bg-success/10 px-2.5 py-1 text-[10px] font-bold text-success">
-
-                                  ✓ Started
-
-                                </span>
-
-                              ) : (
-
-                                <button
-
-                                  disabled={effectiveReadOnly || !canStart}
-
-                                  onClick={() => {
-
-                                    setLocalServiceStatus((prev) => ({
-
-                                      ...prev,
-
-                                      [svc.serviceId]: {
-
-                                        ...(prev[svc.serviceId] || {}),
-
-                                        isReady: true,
-
-                                      },
-
-                                    }));
-
-                                    dhStore.setServicePrereqReady(project.id, svc.serviceId, true);
-
-                                    toast.success("Service started!", { description: svc.serviceName });
-
-                                    if (isApiGuid(project.id) && isApiGuid(svc.serviceId)) {
-
-                                      void updateServicePrerequisite(project.id, svc.serviceId, { isReady: true })
-
-                                        .then(() => {
-
-                                          onServicesRefreshed?.();
-
-                                        })
-
-                                        .catch(() => {
-
-                                          toast.error("Could not start this service");
-
-                                        });
-
-                                    }
-
-                                  }}
-
-                                  className={cn(
-
-                                    "inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[10px] font-bold transition-colors cursor-pointer",
-
-                                    canStart && !effectiveReadOnly
-
-                                      ? "bg-success text-white hover:bg-success/90 shadow-sm"
-
-                                      : "bg-muted text-muted-foreground border border-border cursor-not-allowed opacity-60"
-
-                                  )}
-
-                                  title={!canStart ? (isResourceDept ? "Set Billing to Received/Not Required first" : "Set Collection to Collected, Validation to Validated, and Billing to Received/Not Required first") : "Start this service and generate tasks"}
-
-                                >
-
-                                  Start
-
-                                </button>
-
-                              )}
-
-                            </div>
-
-                          </td>
-
-                          <td className="px-3 py-2.5 text-center align-middle">
-
-                            <button
-
-                              type="button"
-
-                              onClick={() => {
-
-                                setEscalationModalSvc({
-
-                                  ...svc,
-
-                                  serviceId: svc.serviceId || wbsSvc?.id,
-
-                                  serviceName: svc.serviceName || wbsSvc?.serviceName || "Service",
-
-                                });
-
-                                setEscalationModalOpen(true);
-
-                              }}
-
-                              disabled={effectiveReadOnly || isDeleted}
-
-                              className="inline-flex items-center gap-1 rounded-md bg-destructive text-white hover:bg-destructive/90 px-2 py-0.5 text-[9px] font-bold transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-
-                            >
-
-                              Raise Escalation
-
-                            </button>
-
-                          </td>
-
-                        </tr>
-
-
-
-                        {/* LINKED MODIFICATION PREREQUISITE SUB-ROW */}
-
-                        {hasModification && wbsSvc && (
-
-                          <tr className={cn(
-
-                            "transition-colors border-y",
-
-                            isModified && wbsSvc.modIsReady
-
-                              ? "bg-emerald-500/10 hover:bg-emerald-500/15 border-emerald-300"
-
-                              : "bg-amber-500/10 hover:bg-amber-500/15 border-amber-300"
-
-                          )}>
-
-                            <td className="px-3 py-2.5 text-center align-middle font-medium">
-
-                              <div className="flex flex-col items-center justify-center gap-1">
-
-                                <div className="flex items-center justify-center gap-1.5">
-
-                                  <span className="font-semibold text-foreground">{svc.serviceName}</span>
-
-                                  <Badge
-
-                                    variant="outline"
-
-                                    className={cn(
-
-                                      "px-1.5 py-0 text-[9px] font-semibold",
-
-                                      isModified && wbsSvc.modIsReady
-
-                                        ? "bg-emerald-100 text-emerald-800 border-emerald-300"
-
-                                        : "bg-amber-100 text-amber-800 border-amber-300"
-
-                                    )}
-
-                                  >
-
-                                    Modified
+                                    Newly Added
 
                                   </Badge>
 
-                                </div>
+                                )}
 
-                                <div className={cn(
+                                {isDeleted && (
+
+                                  <Badge variant="outline" className="px-1 py-0 text-[9px] bg-muted text-muted-foreground border-border">
+
+                                    Deleted
+
+                                  </Badge>
+
+                                )}
+
+                              </div>
+
+                            </td>
+
+                            <td className="px-3 py-2.5 text-center align-middle">
+
+                              <SearchableSelect
+                                value={isResourceDept ? "NA" : svc.collectionStatus}
+                                disabled={effectiveReadOnly || isResourceDept || isDeleted || isReady}
+                                onChange={(value) => handleServiceChange(svc.serviceId, "collectionStatus", value)}
+                                options={isResourceDept ? ["NA"] : ["Pending To Collect", "Collected"]}
+                                clearable={false}
+                                showSearch={false}
+                              />
+
+                            </td>
+
+                            <td className="px-3 py-2.5 text-center align-middle">
+
+                              <SearchableSelect
+                                value={isResourceDept ? "NA" : svc.validationStatus}
+                                disabled={effectiveReadOnly || isResourceDept || !isCollected || isDeleted || isReady}
+                                onChange={(value) => handleServiceChange(svc.serviceId, "validationStatus", value)}
+                                options={isResourceDept ? ["NA"] : ["Pending To Validate", "Validated"]}
+                                clearable={false}
+                                showSearch={false}
+                              />
+
+                            </td>
+
+                            {canViewBillingStatus && (
+                              <td className="px-3 py-2.5 text-center align-middle">
+
+                                {canEditBillingStatus ? (
+                                  <SearchableSelect
+                                    value={svc.billingStatus ?? "Advance Pending"}
+                                    disabled={isDeleted || isReady || (!isResourceDept && (!isCollected || !isValidated))}
+                                    onChange={(value) => handleServiceChange(svc.serviceId, "billingStatus", value)}
+                                    options={["Advance Pending", "Advance Received", "Advance Not Required"]}
+                                    clearable={false}
+                                    showSearch={false}
+                                  />
+                                ) : (
+                                  renderBillingStatusBadge(svc.billingStatus)
+                                )}
+
+                              </td>
+                            )}
+
+                            <td className="px-3 py-2.5 text-center align-middle">
+
+                              <div className="flex items-center justify-center">
+
+                                {isDeleted ? (
+
+                                  <span className="text-[10px] text-muted-foreground italic">Deleted</span>
+
+                                ) : isReady ? (
+
+                                  <span className="inline-flex items-center gap-1 rounded-md border border-success/30 bg-success/10 px-2.5 py-1 text-[10px] font-bold text-success">
+
+                                    ✓ Started
+
+                                  </span>
+
+                                ) : (
+
+                                  <button
+
+                                    disabled={effectiveReadOnly || !canStart}
+
+                                    onClick={() => {
+
+                                      setLocalServiceStatus((prev) => ({
+
+                                        ...prev,
+
+                                        [svc.serviceId]: {
+
+                                          ...(prev[svc.serviceId] || {}),
+
+                                          isReady: true,
+
+                                        },
+
+                                      }));
+
+                                      dhStore.setServicePrereqReady(project.id, svc.serviceId, true);
+
+                                      toast.success("Service started!", { description: svc.serviceName });
+
+                                      if (isApiGuid(project.id) && isApiGuid(svc.serviceId)) {
+
+                                        void updateServicePrerequisite(project.id, svc.serviceId, { isReady: true })
+
+                                          .then(() => {
+
+                                            onServicesRefreshed?.();
+
+                                          })
+
+                                          .catch(() => {
+
+                                            toast.error("Could not start this service");
+
+                                          });
+
+                                      }
+
+                                    }}
+
+                                    className={cn(
+
+                                      "inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[10px] font-bold transition-colors cursor-pointer",
+
+                                      canStart && !effectiveReadOnly
+
+                                        ? "bg-success text-white hover:bg-success/90 shadow-sm"
+
+                                        : "bg-muted text-muted-foreground border border-border cursor-not-allowed opacity-60"
+
+                                    )}
+
+                                    title={!canStart ? (isResourceDept ? "Set Billing to Received/Not Required first" : "Set Collection to Collected, Validation to Validated, and Billing to Received/Not Required first") : "Start this service and generate tasks"}
+
+                                  >
+
+                                    Start
+
+                                  </button>
+
+                                )}
+
+                              </div>
+
+                            </td>
+
+                            <td className="px-3 py-2.5 text-center align-middle">
+
+                              <button
+
+                                type="button"
+
+                                onClick={() => {
+
+                                  setEscalationModalSvc({
+
+                                    ...svc,
+
+                                    serviceId: svc.serviceId || wbsSvc?.id,
+
+                                    serviceName: svc.serviceName || wbsSvc?.serviceName || "Service",
+
+                                  });
+
+                                  setEscalationModalOpen(true);
+
+                                }}
+
+                                disabled={effectiveReadOnly || isDeleted}
+
+                                className="inline-flex items-center gap-1 rounded-md bg-destructive text-white hover:bg-destructive/90 px-2 py-0.5 text-[9px] font-bold transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+
+                              >
+
+                                Raise Escalation
+
+                              </button>
+
+                            </td>
+
+                          </tr>
+
+
+
+                          {/* LINKED MODIFICATION PREREQUISITE SUB-ROW */}
+
+                          {hasModification && wbsSvc && (
+
+                            <tr className={cn(
+
+                              "transition-colors border-y",
+
+                              isModified && wbsSvc.modIsReady
+
+                                ? "bg-emerald-500/10 hover:bg-emerald-500/15 border-emerald-300"
+
+                                : "bg-amber-500/10 hover:bg-amber-500/15 border-amber-300"
+
+                            )}>
+
+                              <td className="px-3 py-2.5 text-center align-middle font-medium">
+
+                                <div className="flex flex-col items-center justify-center gap-1">
+
+                                  <div className="flex items-center justify-center gap-1.5">
+
+                                    <span className="font-semibold text-foreground">{svc.serviceName}</span>
+
+                                    <Badge
+
+                                      variant="outline"
+
+                                      className={cn(
+
+                                        "px-1.5 py-0 text-[9px] font-semibold",
+
+                                        isModified && wbsSvc.modIsReady
+
+                                          ? "bg-emerald-100 text-emerald-800 border-emerald-300"
+
+                                          : "bg-amber-100 text-amber-800 border-amber-300"
+
+                                      )}
+
+                                    >
+
+                                      Modified
+
+                                    </Badge>
+
+                                  </div>
+
+                                  <div className={cn(
 
                                     "inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded border",
 
@@ -21506,41 +21517,43 @@ function WbsPrerequisiteSection({
 
                               </td>
 
-                              <td className="px-3 py-2.5 text-center align-middle">
+                              {canViewBillingStatus && (
+                                <td className="px-3 py-2.5 text-center align-middle">
 
-                                {canEditBillingStatus ? (
-                                  <SearchableSelect
-                                    value={localServiceStatus[svc.serviceId]?.modBillingStatus ?? wbsSvc.modBillingStatus ?? "Advance Pending"}
-                                    disabled={Boolean(isModified && wbsSvc.modIsReady) || (!isResourceDept && ((localServiceStatus[svc.serviceId]?.modCollectionStatus ?? wbsSvc.modCollectionStatus) !== "Collected" || (localServiceStatus[svc.serviceId]?.modValidationStatus ?? wbsSvc.modValidationStatus) !== "Validated"))}
-                                    options={["Advance Pending", "Advance Received", "Advance Not Required"]}
-                                    clearable={false}
-                                    showSearch={false}
-                                    onChange={(value) => {
-                                      const val = value;
+                                  {canEditBillingStatus ? (
+                                    <SearchableSelect
+                                      value={localServiceStatus[svc.serviceId]?.modBillingStatus ?? wbsSvc.modBillingStatus ?? "Advance Pending"}
+                                      disabled={Boolean(isModified && wbsSvc.modIsReady) || (!isResourceDept && ((localServiceStatus[svc.serviceId]?.modCollectionStatus ?? wbsSvc.modCollectionStatus) !== "Collected" || (localServiceStatus[svc.serviceId]?.modValidationStatus ?? wbsSvc.modValidationStatus) !== "Validated"))}
+                                      options={["Advance Pending", "Advance Received", "Advance Not Required"]}
+                                      clearable={false}
+                                      showSearch={false}
+                                      onChange={(value) => {
+                                        const val = value;
 
-                                      setLocalServiceStatus((prev) => ({
+                                        setLocalServiceStatus((prev) => ({
 
-                                        ...prev,
+                                          ...prev,
 
-                                        [svc.serviceId]: { ...(prev[svc.serviceId] || {}), modBillingStatus: val },
+                                          [svc.serviceId]: { ...(prev[svc.serviceId] || {}), modBillingStatus: val },
 
-                                      }));
+                                        }));
 
-                                      void updateServicePrerequisite(project.id, svc.serviceId, { modBillingStatus: val }).then(() => {
+                                        void updateServicePrerequisite(project.id, svc.serviceId, { modBillingStatus: val }).then(() => {
 
-                                        toast.success("Modification billing status updated");
+                                          toast.success("Modification billing status updated");
 
-                                        onServicesRefreshed?.();
+                                          onServicesRefreshed?.();
 
-                                      });
+                                        });
 
-                                    }}
-                                  />
-                                ) : (
-                                  renderBillingStatusBadge(localServiceStatus[svc.serviceId]?.modBillingStatus ?? wbsSvc.modBillingStatus)
-                                )}
+                                      }}
+                                    />
+                                  ) : (
+                                    renderBillingStatusBadge(localServiceStatus[svc.serviceId]?.modBillingStatus ?? wbsSvc.modBillingStatus)
+                                  )}
 
-                              </td>
+                                </td>
+                              )}
 
                               <td className="px-3 py-2.5 text-center align-middle">
 
