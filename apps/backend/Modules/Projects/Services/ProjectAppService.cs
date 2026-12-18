@@ -949,7 +949,9 @@ public sealed partial class ProjectAppService(
 
         var durationDays = request.DurationDays ?? catalog?.DefaultDurationDays ?? 5;
 
-        var durationHours = durationDays * 8;
+        var durationHours = request.DurationHours.HasValue && request.DurationHours.Value > 0
+            ? request.DurationHours.Value
+            : durationDays * 8;
 
         var qty = Math.Max(1, request.Qty);
 
@@ -1887,7 +1889,9 @@ public sealed partial class ProjectAppService(
 
 
 
-        var services = await db.ProjectServices.Where(s => s.ProjectId == projectId).ToListAsync(ct);
+        var services = await db.ProjectServices
+            .Where(s => s.ProjectId == projectId && s.DeletedAtUtc == null && s.ChangeStatus != "Deleted")
+            .ToListAsync(ct);
 
         if (services.Count > 0)
 

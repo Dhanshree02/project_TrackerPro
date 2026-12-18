@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
 using ClosedXML.Excel;
 using Microsoft.EntityFrameworkCore;
 using PMS.API.Infrastructure.Authorization;
@@ -48,8 +50,8 @@ public interface IProjectBulkImportService
     Task<byte[]> BuildProjectsSampleAsync(CancellationToken ct = default);
     Task<BulkUploadResult> ImportProjectsAsync(Stream stream, CancellationToken ct = default);
 
-    Task<byte[]> BuildWbsSampleAsync(string? contractType, string? projectType, CancellationToken ct = default);
-    Task<WbsBulkValidationResult> ValidateWbsRowsAsync(Stream stream, string? contractType, string? projectType, CancellationToken ct = default);
+    Task<byte[]> BuildWbsSampleAsync(string? contractType, string? projectType, Guid? projectId = null, CancellationToken ct = default);
+    Task<WbsBulkValidationResult> ValidateWbsRowsAsync(Stream stream, string? contractType, string? projectType, IReadOnlyCollection<string>? existingTaskIds = null, CancellationToken ct = default);
     Task<BulkUploadResult> ImportProjectWbsAsync(Guid projectId, Stream stream, CancellationToken ct = default);
 
     Task<byte[]> BuildTasksSampleAsync(Guid projectId, CancellationToken ct = default);
@@ -70,12 +72,15 @@ public sealed class ProjectBulkImportService(
     private static readonly string[] ProjectHeaders =
     [
         "Customer Name",
-        "Sub-Venture Name",
+        "Subventure Name",
         "Contract Type",
         "Project Type",
+        "Project Manager",
+        "Senior Project Manager",
         "Engagement Manager",
         "Sales Person",
         "Project Onboarding Date",
+        "Comment",
         "Currency",
         "Project Name",
         "Description",
@@ -83,7 +88,6 @@ public sealed class ProjectBulkImportService(
         "Health",
         "Billing Model",
         "Payment Terms",
-        "Project Manager",
         "Team Lead",
         "Start Date",
         "End Date",
@@ -92,20 +96,18 @@ public sealed class ProjectBulkImportService(
         "PO Date",
         "Budget",
         "Tax Percent",
-        "Section A Comments",
         "Section B Comments",
     ];
 
     private static readonly HashSet<string> ProjectMandatoryHeaders = new(StringComparer.OrdinalIgnoreCase)
     {
         "Customer Name",
-        "Sub-Venture Name",
+        "Subventure Name",
         "Contract Type",
         "Project Type",
         "Engagement Manager",
         "Sales Person",
         "Project Onboarding Date",
-        "Currency",
     };
 
     public async Task<byte[]> BuildProjectsSampleAsync(CancellationToken ct = default)
@@ -115,11 +117,17 @@ public sealed class ProjectBulkImportService(
             .OrderBy(c => c.Name)
             .ToListAsync(ct);
 
-        var customerNames = clients.Select(c => c.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        var subVentureNames = clients
-            .SelectMany(c => c.SubVentures.Where(s => s.DeletedAtUtc == null).Select(s => s.Name))
+        var customerNames = clients
+            .Where(c => !string.IsNullOrWhiteSpace(c.Name))
+            .Select(c => c.Name.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(n => n)
+            .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var subVentureGroups = BuildSubVentureCascadeGroups(clients);
+        var subVentureNames = subVentureGroups
+            .SelectMany(g => g.ChildValues)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
         var contractTypes = await db.ServiceGroups.AsNoTracking()
@@ -130,13 +138,16 @@ public sealed class ProjectBulkImportService(
         if (contractTypes.Count == 0)
             contractTypes = ["Scope", "Resource"];
 
-        var projectTypes = await db.ScreenOptions.AsNoTracking()
+        var projectTypeScreenOpts = await db.ScreenOptions.AsNoTracking()
             .Where(o => o.IsActive && o.Category == ScreenOptionCategory.WbsProjectType)
-            .Select(o => o.Name)
-            .Distinct()
+            .OrderBy(o => o.SortOrder).ThenBy(o => o.Name)
             .ToListAsync(ct);
-        if (projectTypes.Count == 0)
-            projectTypes = ["Short term (Ad-hoc)", "Long Term"];
+
+        var projectTypeGroups = BuildProjectTypeCascadeGroups(contractTypes, projectTypeScreenOpts);
+        var allProjectTypes = projectTypeGroups
+            .SelectMany(g => g.ChildValues)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
 
         var billingModels = await db.ScreenOptions.AsNoTracking()
             .Where(o => o.IsActive && o.Category == ScreenOptionCategory.BillingModel)
@@ -146,73 +157,126 @@ public sealed class ProjectBulkImportService(
         if (billingModels.Count == 0)
             billingModels = ["100% Advance", "50% Advance + 50% on Delivery", "Monthly Arrears"];
 
-        var employees = await db.Employees.AsNoTracking()
-            .Where(e => e.DeletedAtUtc == null)
-            .OrderBy(e => e.FirstName).ThenBy(e => e.LastName)
-            .Select(e => (e.FirstName + " " + e.LastName).Trim())
-            .Distinct()
-            .ToListAsync(ct);
+        var activeEmployees = await LoadActiveEmployeesWithRolesAsync(ct);
+        var rbacByDesignation = await LoadRbacRolesByDesignationAsync(ct);
+        var floorByDesignation = await LoadOnFloorRolesByDesignationAsync(ct);
 
-        var firstClient = clients.FirstOrDefault();
-        var firstSv = firstClient?.SubVentures.FirstOrDefault(s => s.DeletedAtUtc == null);
+        var allEmployeeNames = activeEmployees
+            .Select(FormatEmployeeName)
+            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var pmNames = activeEmployees
+            .Where(e => IsProjectManager(e, floorByDesignation))
+            .Select(FormatEmployeeName)
+            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (pmNames.Count == 0) pmNames = allEmployeeNames;
+
+        var spmNames = activeEmployees
+            .Where(e => IsSeniorProjectManager(e, floorByDesignation))
+            .Select(FormatEmployeeName)
+            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (spmNames.Count == 0) spmNames = allEmployeeNames;
+
+        var emNames = activeEmployees
+            .Where(e => IsEngagementManager(e, rbacByDesignation))
+            .Select(FormatEmployeeName)
+            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (emNames.Count == 0) emNames = allEmployeeNames;
+
+        var salesNames = activeEmployees
+            .Where(e => IsSalesPerson(e, rbacByDesignation))
+            .Select(FormatEmployeeName)
+            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (salesNames.Count == 0) salesNames = allEmployeeNames;
+
+        var firstClient = clients.FirstOrDefault(c => c.SubVentures.Any(s => s.DeletedAtUtc == null))
+            ?? clients.FirstOrDefault();
+        var firstSv = firstClient?.SubVentures
+            .Where(s => s.DeletedAtUtc == null)
+            .OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
+            .FirstOrDefault();
+        var defaultContract = contractTypes.FirstOrDefault() ?? "Scope";
+        var defaultProjectType = projectTypeGroups
+            .FirstOrDefault(g => string.Equals(g.ParentValue, defaultContract, StringComparison.OrdinalIgnoreCase))
+            .ChildValues?.FirstOrDefault()
+            ?? allProjectTypes.FirstOrDefault()
+            ?? "Short term (Ad-hoc)";
         var todayStr = DateOnly.FromDateTime(DateTime.UtcNow).ToString("dd-MM-yyyy");
 
         var example = new[]
         {
             firstClient?.Name ?? "Acme Corp",
             firstSv?.Name ?? "Acme Division",
-            contractTypes.FirstOrDefault() ?? "Scope",
-            projectTypes.FirstOrDefault() ?? "Short term (Ad-hoc)",
-            firstClient?.EngagementManager ?? employees.FirstOrDefault() ?? "John Doe",
-            firstClient?.SalesManager ?? employees.FirstOrDefault() ?? "Jane Smith",
+            defaultContract,
+            defaultProjectType,
+            pmNames.FirstOrDefault() ?? "",
+            spmNames.FirstOrDefault() ?? "",
+            firstClient?.EngagementManager ?? emNames.FirstOrDefault() ?? "",
+            firstClient?.SalesManager ?? salesNames.FirstOrDefault() ?? "",
             todayStr,
+            "Initial project onboarding scope",
             "INR",
             "",
-            "Q4 security assessment engagement",
+            "Security assessment engagement",
             "ongoing",
             "green",
             billingModels.FirstOrDefault() ?? "100% Advance",
             "100% Before Project Start",
             "",
             "",
-            todayStr,
             "",
             "Pending",
             "",
             "",
-            "150000",
-            "18",
             "",
+            "18",
             "",
         };
 
         var dropdowns = new List<(string ColumnHeader, string LookupHeader, IReadOnlyList<string> Values)>
         {
             ("Customer Name", "Customers", customerNames),
-            ("Sub-Venture Name", "SubVentures", subVentureNames),
+            ("Subventure Name", "Subventures", subVentureNames),
             ("Contract Type", "ContractTypes", contractTypes),
-            ("Project Type", "ProjectTypes", projectTypes),
-            ("Engagement Manager", "EngagementManagers", employees),
-            ("Sales Person", "SalesPersons", employees),
+            ("Project Type", "ProjectTypes", allProjectTypes),
+            ("Project Manager", "ProjectManagers", pmNames),
+            ("Senior Project Manager", "SeniorProjectManagers", spmNames),
+            ("Engagement Manager", "EngagementManagers", emNames),
+            ("Sales Person", "SalesPersons", salesNames),
             ("Currency", "Currencies", ["INR", "USD", "EUR", "GBP", "AED", "SGD"]),
             ("Status", "Statuses", ["ongoing", "new", "on_hold", "completed"]),
             ("Health", "HealthOptions", ["green", "amber", "red"]),
             ("Billing Model", "BillingModels", billingModels),
         };
 
+        var cascadingDropdowns = BuildProjectTemplateCascadingDropdowns(subVentureGroups, projectTypeGroups);
+
         var instructions = new List<(string Field, string Required, string Rule)>
         {
             ("Customer Name *", "Mandatory", "Must match an existing Customer Name."),
-            ("Sub-Venture Name *", "Mandatory", "Must match an active Sub-Venture under that Customer."),
+            ("Subventure Name *", "Mandatory", "Dependent on Customer Name. Select Customer Name first to see only active Sub-Ventures under that Customer."),
             ("Contract Type *", "Mandatory", "Scope or Resource (matches Settings -> Project Masters contract types)."),
-            ("Project Type *", "Mandatory", "Short term (Ad-hoc) or Long Term."),
-            ("Engagement Manager *", "Mandatory", "Full name (or Employee Code) of an active employee."),
-            ("Sales Person *", "Mandatory", "Full name (or Employee Code) of an active employee."),
+            ("Project Type *", "Mandatory", "Dependent on Contract Type (e.g., Resource -> Long Term; Scope -> Short term (Ad-hoc) or Long Term)."),
+            ("Project Manager", "Optional", "Full name (or Employee Code) of an active Project Manager (On-Floor Role: Manager / Project Manager)."),
+            ("Senior Project Manager", "Optional", "Full name (or Employee Code) of an active Senior Project Manager (On-Floor Role: Sr. Manager)."),
+            ("Engagement Manager *", "Mandatory", "Full name (or Employee Code) of an active Engagement Manager."),
+            ("Sales Person *", "Mandatory", "Full name (or Employee Code) of an active Sales Manager / Sales Person."),
             ("Project Onboarding Date *", "Mandatory", "Format DD-MM-YYYY or YYYY-MM-DD."),
-            ("Currency *", "Mandatory", "3-letter currency code such as INR, USD, EUR, GBP."),
+            ("Comment", "Optional", "Project onboarding notes / Section A comments."),
+            ("Currency", "Optional", "3-letter currency code such as INR, USD, EUR, GBP (defaults to INR)."),
             ("Project Name", "Optional", "Leave blank to auto-generate standard project name, or provide a unique custom name."),
             ("Status / Health", "Optional", "Status defaults to ongoing; Health defaults to green."),
-            ("Start Date / End Date", "Optional", "Format DD-MM-YYYY or YYYY-MM-DD; End Date must be >= Start Date."),
+            ("Start Date / End Date", "Optional", "Leave blank to derive automatically from WBS Services after WBS Bulk Upload."),
             ("Budget / Tax Percent", "Optional", "Non-negative numbers. Tax Percent defaults to 18."),
         };
 
@@ -222,7 +286,8 @@ public sealed class ProjectBulkImportService(
             ProjectMandatoryHeaders,
             example,
             dropdowns,
-            instructions);
+            instructions,
+            cascadingDropdowns);
     }
 
     public async Task<BulkUploadResult> ImportProjectsAsync(Stream stream, CancellationToken ct = default)
@@ -235,12 +300,17 @@ public sealed class ProjectBulkImportService(
         BulkExcelHelper.AddAliases(headerMap,
             ("Client Name", "Customer Name"),
             ("Customer", "Customer Name"),
-            ("Sub Venture Name", "Sub-Venture Name"),
-            ("End Customer Name", "Sub-Venture Name"),
+            ("Sub-Venture Name", "Subventure Name"),
+            ("Sub Venture Name", "Subventure Name"),
+            ("End Customer Name", "Subventure Name"),
+            ("SPM", "Senior Project Manager"),
+            ("Senior PM", "Senior Project Manager"),
             ("EM", "Engagement Manager"),
             ("Sales Manager", "Sales Person"),
             ("Onboarding Date", "Project Onboarding Date"),
-            ("Project Issued Date", "Project Onboarding Date"));
+            ("Project Issued Date", "Project Onboarding Date"),
+            ("Comments", "Comment"),
+            ("Section A Comments", "Comment"));
 
         var missingColumns = ProjectMandatoryHeaders
             .Where(h => !headerMap.ContainsKey(BulkExcelHelper.NormalizeHeader(h)))
@@ -268,20 +338,26 @@ public sealed class ProjectBulkImportService(
 
         var serviceGroups = await db.ServiceGroups.AsNoTracking()
             .Where(g => g.IsActive)
+            .OrderBy(g => g.SortOrder).ThenBy(g => g.Name)
             .Select(g => g.Name)
             .ToListAsync(ct);
+        if (serviceGroups.Count == 0)
+            serviceGroups = ["Scope", "Resource"];
 
-        var projectTypeOptions = await db.ScreenOptions.AsNoTracking()
+        var projectTypeScreenOpts = await db.ScreenOptions.AsNoTracking()
             .Where(o => o.IsActive && o.Category == ScreenOptionCategory.WbsProjectType)
-            .Select(o => o.Name)
-            .Distinct()
+            .OrderBy(o => o.SortOrder).ThenBy(o => o.Name)
             .ToListAsync(ct);
-        if (projectTypeOptions.Count == 0)
-            projectTypeOptions = ["Short term (Ad-hoc)", "Long Term"];
 
-        var employees = await db.Employees.AsNoTracking()
-            .Where(e => e.DeletedAtUtc == null)
-            .ToListAsync(ct);
+        var projectTypeGroups = BuildProjectTypeCascadeGroups(serviceGroups, projectTypeScreenOpts);
+
+        var employees = await LoadActiveEmployeesWithRolesAsync(ct);
+        var rbacByDesignation = await LoadRbacRolesByDesignationAsync(ct);
+        var floorByDesignation = await LoadOnFloorRolesByDesignationAsync(ct);
+        var emEmployees = employees.Where(e => IsEngagementManager(e, rbacByDesignation)).ToList();
+        var salesEmployees = employees.Where(e => IsSalesPerson(e, rbacByDesignation)).ToList();
+        var pmEmployees = employees.Where(e => IsProjectManager(e, floorByDesignation)).ToList();
+        var spmEmployees = employees.Where(e => IsSeniorProjectManager(e, floorByDesignation)).ToList();
 
         var existingProjectNames = await db.Projects.AsNoTracking()
             .Select(p => p.Name.ToLower())
@@ -294,7 +370,7 @@ public sealed class ProjectBulkImportService(
         foreach (var (rowNum, cells) in rawRows)
         {
             var customerRaw = BulkExcelHelper.Get(cells, "Customer Name");
-            var svRaw = BulkExcelHelper.Get(cells, "Sub-Venture Name");
+            var svRaw = BulkExcelHelper.Get(cells, "Subventure Name");
             var explicitName = BulkExcelHelper.Get(cells, "Project Name");
             var recordLabel = !string.IsNullOrWhiteSpace(explicitName)
                 ? explicitName
@@ -310,12 +386,12 @@ public sealed class ProjectBulkImportService(
 
             SubVenture? sv = null;
             if (string.IsNullOrWhiteSpace(svRaw))
-                Err("Sub-Venture Name", "Sub-Venture Name is required.");
+                Err("Subventure Name", "Subventure Name is required.");
             else if (client is not null)
             {
                 sv = client.SubVentures.FirstOrDefault(s => s.DeletedAtUtc == null && string.Equals(s.Name.Trim(), svRaw, StringComparison.OrdinalIgnoreCase));
                 if (sv is null)
-                    Err("Sub-Venture Name", $"Sub-Venture '{svRaw}' was not found under customer '{client.Name}'.");
+                    Err("Subventure Name", $"Subventure '{svRaw}' was not found under customer '{client.Name}'.");
             }
 
             var contractRaw = BulkExcelHelper.Get(cells, "Contract Type");
@@ -326,31 +402,50 @@ public sealed class ProjectBulkImportService(
             else if (matchedContract is null)
                 Err("Contract Type", $"Invalid Contract Type '{contractRaw}'.");
 
+            var allowedProjectTypes = GetAllowedProjectTypesForContract(matchedContract ?? contractRaw, projectTypeGroups);
             var projectTypeRaw = BulkExcelHelper.Get(cells, "Project Type");
-            var matchedProjType = projectTypeOptions.FirstOrDefault(pt => string.Equals(pt, projectTypeRaw, StringComparison.OrdinalIgnoreCase));
+            var matchedProjType = allowedProjectTypes.FirstOrDefault(pt => string.Equals(pt, projectTypeRaw, StringComparison.OrdinalIgnoreCase));
             if (string.IsNullOrWhiteSpace(projectTypeRaw))
                 Err("Project Type", "Project Type is required.");
             else if (matchedProjType is null)
-                Err("Project Type", $"Invalid Project Type '{projectTypeRaw}'. Allowed: {string.Join(", ", projectTypeOptions)}.");
+                Err("Project Type", $"Invalid Project Type '{projectTypeRaw}' for Contract Type '{matchedContract ?? contractRaw}'. Allowed: {string.Join(", ", allowedProjectTypes)}.");
 
             var emRaw = BulkExcelHelper.Get(cells, "Engagement Manager");
-            var em = FindEmployee(employees, emRaw);
-            if (string.IsNullOrWhiteSpace(emRaw)) Err("Engagement Manager", "Engagement Manager is required.");
-            else if (em is null) Err("Engagement Manager", $"Engagement Manager '{emRaw}' not found.");
+            var em = FindEmployee(emEmployees.Count > 0 ? emEmployees : employees, emRaw);
+            if (string.IsNullOrWhiteSpace(emRaw))
+            {
+                Err("Engagement Manager", "Engagement Manager is required.");
+            }
+            else if (em is null)
+            {
+                var wrongRole = FindEmployee(employees, emRaw);
+                Err("Engagement Manager", wrongRole is not null
+                    ? $"Employee '{emRaw}' is not assigned an Engagement Manager designation."
+                    : $"Engagement Manager '{emRaw}' not found.");
+            }
 
             var salesRaw = BulkExcelHelper.Get(cells, "Sales Person");
-            var salesEmp = FindEmployee(employees, salesRaw);
-            if (string.IsNullOrWhiteSpace(salesRaw)) Err("Sales Person", "Sales Person is required.");
-            else if (salesEmp is null) Err("Sales Person", $"Sales Person '{salesRaw}' not found.");
+            var salesEmp = FindEmployee(salesEmployees.Count > 0 ? salesEmployees : employees, salesRaw);
+            if (string.IsNullOrWhiteSpace(salesRaw))
+            {
+                Err("Sales Person", "Sales Person is required.");
+            }
+            else if (salesEmp is null)
+            {
+                var wrongRole = FindEmployee(employees, salesRaw);
+                Err("Sales Person", wrongRole is not null
+                    ? $"Employee '{salesRaw}' is not assigned a Sales Manager / Sales designation."
+                    : $"Sales Person '{salesRaw}' not found.");
+            }
 
             var onboardingRaw = BulkExcelHelper.Get(cells, "Project Onboarding Date");
             var onboardingDate = BulkExcelHelper.ParseDate(onboardingRaw);
             if (string.IsNullOrWhiteSpace(onboardingRaw)) Err("Project Onboarding Date", "Project Onboarding Date is required.");
             else if (!onboardingDate.HasValue) Err("Project Onboarding Date", $"Invalid date '{onboardingRaw}'. Use DD-MM-YYYY or YYYY-MM-DD.");
 
-            var currency = BulkExcelHelper.Get(cells, "Currency").ToUpperInvariant();
-            if (string.IsNullOrWhiteSpace(currency)) Err("Currency", "Currency is required (e.g., INR, USD).");
-            else if (currency.Length is < 2 or > 10) Err("Currency", $"Invalid currency '{currency}'.");
+            var currencyRaw = BulkExcelHelper.Get(cells, "Currency");
+            var currency = string.IsNullOrWhiteSpace(currencyRaw) ? "INR" : currencyRaw.ToUpperInvariant();
+            if (currency.Length is < 2 or > 10) Err("Currency", $"Invalid currency '{currency}'.");
 
             if (!string.IsNullOrWhiteSpace(explicitName))
             {
@@ -387,14 +482,35 @@ public sealed class ProjectBulkImportService(
                 Err("Tax Percent", "Tax Percent must be between 0 and 100.");
 
             var pmRaw = BulkExcelHelper.Get(cells, "Project Manager");
-            var pmEmp = string.IsNullOrWhiteSpace(pmRaw) ? null : FindEmployee(employees, pmRaw);
+            var pmEmp = string.IsNullOrWhiteSpace(pmRaw) ? null : FindEmployee(pmEmployees.Count > 0 ? pmEmployees : employees, pmRaw);
             if (!string.IsNullOrWhiteSpace(pmRaw) && pmEmp is null)
-                Err("Project Manager", $"Project Manager '{pmRaw}' was not found.");
+            {
+                var wrongRole = FindEmployee(employees, pmRaw);
+                Err("Project Manager", wrongRole is not null
+                    ? $"Employee '{pmRaw}' is not assigned a Project Manager on-floor role."
+                    : $"Project Manager '{pmRaw}' was not found.");
+            }
+
+            var spmRaw = BulkExcelHelper.Get(cells, "Senior Project Manager");
+            var spmEmp = string.IsNullOrWhiteSpace(spmRaw) ? null : FindEmployee(spmEmployees.Count > 0 ? spmEmployees : employees, spmRaw);
+            if (!string.IsNullOrWhiteSpace(spmRaw) && spmEmp is null)
+            {
+                var wrongRole = FindEmployee(employees, spmRaw);
+                Err("Senior Project Manager", wrongRole is not null
+                    ? $"Employee '{spmRaw}' is not assigned a Senior Project Manager (Sr. Manager) on-floor role."
+                    : $"Senior Project Manager '{spmRaw}' was not found.");
+            }
+
+            if (pmEmp is not null && spmEmp is not null && pmEmp.Id == spmEmp.Id)
+                Err("Senior Project Manager", "Senior Project Manager and Project Manager cannot be the same employee.");
 
             var tlRaw = BulkExcelHelper.Get(cells, "Team Lead");
             var tlEmp = string.IsNullOrWhiteSpace(tlRaw) ? null : FindEmployee(employees, tlRaw);
             if (!string.IsNullOrWhiteSpace(tlRaw) && tlEmp is null)
                 Err("Team Lead", $"Team Lead '{tlRaw}' was not found.");
+
+            var commentVal = NullIfEmpty(BulkExcelHelper.Get(cells, "Comment"));
+            var explicitDescription = NullIfEmpty(BulkExcelHelper.Get(cells, "Description"));
 
             var statusRaw = BulkExcelHelper.Get(cells, "Status").ToLowerInvariant();
             var status = string.IsNullOrWhiteSpace(statusRaw) ? "ongoing" : statusRaw;
@@ -421,12 +537,13 @@ public sealed class ProjectBulkImportService(
                     ProjectIssuedDate: onboardingDate.Value,
                     Currency: currency,
                     ExplicitName: string.IsNullOrWhiteSpace(explicitName) ? null : explicitName,
-                    Description: NullIfEmpty(BulkExcelHelper.Get(cells, "Description")),
+                    Description: explicitDescription ?? commentVal,
                     Status: status,
                     Health: health,
                     BillingModel: NullIfEmpty(BulkExcelHelper.Get(cells, "Billing Model")),
                     PaymentTerms: NullIfEmpty(BulkExcelHelper.Get(cells, "Payment Terms")),
-                    ProjectManagerId: pmEmp?.Id,
+                    ProjectManager: pmEmp,
+                    SeniorProjectManager: spmEmp,
                     TeamLeadId: tlEmp?.Id,
                     StartDate: startDate,
                     EndDate: endDate,
@@ -435,7 +552,7 @@ public sealed class ProjectBulkImportService(
                     PoDate: poDate,
                     Budget: budget,
                     TaxPercent: tax ?? 18m,
-                    SectionAComments: NullIfEmpty(BulkExcelHelper.Get(cells, "Section A Comments")),
+                    SectionAComments: commentVal,
                     SectionBComments: NullIfEmpty(BulkExcelHelper.Get(cells, "Section B Comments"))));
             }
         }
@@ -454,7 +571,7 @@ public sealed class ProjectBulkImportService(
         var fyEndDate = new DateTime(fyStartYear + 1, 4, 1, 0, 0, 0, DateTimeKind.Utc);
         var financialYear = $"{fyStartYear}-{fyEndYear:D2}";
 
-        var createdProjects = new List<Project>();
+        var createdProjects = new List<(Project Project, ValidatedProjectRow Row)>();
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
 
@@ -505,7 +622,7 @@ public sealed class ProjectBulkImportService(
                 EndDate = row.EndDate,
                 Budget = row.Budget,
                 Spent = 0m,
-                ProjectManagerId = row.ProjectManagerId,
+                ProjectManagerId = row.ProjectManager?.Id,
                 TeamLeadId = row.TeamLeadId,
                 EngagementManager = row.EngagementManager,
                 EngagementManagerId = row.EngagementManagerId,
@@ -524,13 +641,63 @@ public sealed class ProjectBulkImportService(
             };
 
             db.Projects.Add(project);
-            createdProjects.Add(project);
+            createdProjects.Add((project, row));
         }
 
         await db.SaveChangesAsync(ct);
+
+        var teamAdded = false;
+        foreach (var (project, row) in createdProjects)
+        {
+            var allocStart = project.StartDate ?? project.ProjectIssuedDate ?? DateOnly.FromDateTime(DateTime.UtcNow);
+            var allocEnd = project.EndDate ?? allocStart;
+            if (allocEnd < allocStart) allocEnd = allocStart;
+
+            if (row.ProjectManager is not null)
+            {
+                db.ProjectTeamMembers.Add(new ProjectTeamMember
+                {
+                    ProjectId = project.Id,
+                    EmployeeId = row.ProjectManager.Id,
+                    DepartmentId = row.ProjectManager.DepartmentId,
+                    SubDepartment = NullIfEmpty(row.ProjectManager.SubDepartment),
+                    AllocationStartDate = allocStart,
+                    AllocationEndDate = allocEnd,
+                    Billability = "Billable",
+                    IsTeamLead = false,
+                    ResourceType = "Dedicated",
+                    IsShadowTeam = false,
+                    MemberRole = ProjectMemberRoles.ProjectManager,
+                });
+                teamAdded = true;
+            }
+
+            if (row.SeniorProjectManager is not null)
+            {
+                db.ProjectTeamMembers.Add(new ProjectTeamMember
+                {
+                    ProjectId = project.Id,
+                    EmployeeId = row.SeniorProjectManager.Id,
+                    DepartmentId = row.SeniorProjectManager.DepartmentId,
+                    SubDepartment = NullIfEmpty(row.SeniorProjectManager.SubDepartment),
+                    AllocationStartDate = allocStart,
+                    AllocationEndDate = allocEnd,
+                    Billability = "Billable",
+                    IsTeamLead = false,
+                    ResourceType = "Dedicated",
+                    IsShadowTeam = false,
+                    MemberRole = ProjectMemberRoles.SeniorProjectManager,
+                });
+                teamAdded = true;
+            }
+        }
+
+        if (teamAdded)
+            await db.SaveChangesAsync(ct);
+
         await tx.CommitAsync(ct);
 
-        foreach (var p in createdProjects)
+        foreach (var (p, _) in createdProjects)
         {
             await notificationService.NotifyWbsCreatedAsync(p.Id, p.Name, p.WbsId, p.ProjectCode, currentUser.Name, ct);
             if (activityLogs is not null)
@@ -556,147 +723,241 @@ public sealed class ProjectBulkImportService(
     private static readonly string[] WbsHeaders =
     [
         "Department",
-        "Sub-Department",
+        "Subdepartment",
         "Service ID",
         "Service Name",
         "Description",
-        "Qty",
+        "Quantity (Qnt)",
         "Resource Level",
         "Frequency",
-        "Service Model",
         "Delivery Model",
         "Delivery Site",
+        "Service Model",
         "Final Delivery Format",
+        "Duration (Hours)",
+        "Total Days",
+        "Total Hours",
         "Tools",
         "WBS Start Date",
         "WBS End Date",
-        "Duration (Days)",
-        "Billing Model",
-        "Unit Price",
-        "Service Abbreviation",
     ];
 
     private static readonly HashSet<string> WbsMandatoryHeaders = new(StringComparer.OrdinalIgnoreCase)
     {
         "Department",
-        "Sub-Department",
+        "Subdepartment",
         "Service Name",
-        "Qty",
-        "Resource Level",
+        "Quantity (Qnt)",
         "Frequency",
         "Delivery Model",
         "Final Delivery Format",
-        "Tools",
-        "WBS Start Date",
-        "Duration (Days)",
     };
 
     private static readonly string[] WbsFrequencies = ["Once", "Half yearly", "Yearly"];
-    private static readonly string[] WbsServiceModels = ["Initial Test", "Initial + 1 Re-test", "Initial + 2 Re-test", "Initial + 3 Re-test"];
+    private static readonly string[] WbsServiceModels = ["Initial Test", "Initial + 1 Re-Test", "Initial + 2 Re-Tests", "Initial + 3 Re-Tests"];
     private static readonly string[] WbsDeliveryModels = ["Offsite", "Onsite", "Hybrid"];
     private static readonly string[] WbsDeliveryFormats = ["PDF", "Excel", "Squad 1", "Other Toolbase"];
     private static readonly string[] WbsResourceLevels = ["L1", "L2", "Senior"];
 
-    public async Task<byte[]> BuildWbsSampleAsync(string? contractType, string? projectType, CancellationToken ct = default)
+    public async Task<byte[]> BuildWbsSampleAsync(string? contractType, string? projectType, Guid? projectId = null, CancellationToken ct = default)
     {
+        if (projectId.HasValue && (string.IsNullOrWhiteSpace(contractType) || string.IsNullOrWhiteSpace(projectType)))
+        {
+            var projInfo = await db.Projects.AsNoTracking()
+                .Where(p => p.Id == projectId.Value)
+                .Select(p => new { p.ContractType, p.ProjectType })
+                .FirstOrDefaultAsync(ct);
+            if (projInfo is not null)
+            {
+                contractType = string.IsNullOrWhiteSpace(contractType) ? projInfo.ContractType : contractType;
+                projectType = string.IsNullOrWhiteSpace(projectType) ? projInfo.ProjectType : projectType;
+            }
+        }
+
+        var existingTaskIds = projectId.HasValue
+            ? await db.ProjectServices.AsNoTracking()
+                .Where(s => s.ProjectId == projectId.Value && s.DeletedAtUtc == null && s.ChangeStatus != "Deleted" && s.TaskId != null)
+                .Select(s => s.TaskId!)
+                .ToListAsync(ct)
+            : [];
+        var existingWbsOffset = GetMaxWbsSequenceNumber(existingTaskIds);
+
         var catalogs = await db.ServiceCatalogs.AsNoTracking()
             .Include(c => c.SubDepartment!)
                 .ThenInclude(sd => sd.Department!)
                     .ThenInclude(d => d.Group)
-            .Where(c => c.IsActive)
+            .Where(c => c.IsActive && c.SubDepartment != null && c.SubDepartment.IsActive && c.SubDepartment.Department != null && c.SubDepartment.Department.IsActive)
+            .OrderBy(c => c.SubDepartment!.Department!.SortOrder).ThenBy(c => c.SubDepartment!.Department!.Name)
+            .ThenBy(c => c.SubDepartment!.SortOrder).ThenBy(c => c.SubDepartment!.Name)
+            .ThenBy(c => c.SortOrder).ThenBy(c => c.Name)
             .ToListAsync(ct);
 
         if (!string.IsNullOrWhiteSpace(contractType))
         {
-            var filtered = catalogs
-                .Where(c => string.Equals(c.SubDepartment?.Department?.Group?.Name, contractType.Trim(), StringComparison.OrdinalIgnoreCase))
+            catalogs = catalogs
+                .Where(c => MatchesContractGroup(c.SubDepartment?.Department?.Group, contractType))
                 .ToList();
-            if (filtered.Count > 0) catalogs = filtered;
         }
 
         var departments = catalogs
-            .Select(c => c.SubDepartment?.Department?.Name)
-            .Where(n => !string.IsNullOrWhiteSpace(n))
-            .Cast<string>()
+            .Select(c => c.SubDepartment!.Department!.Name)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(n => n)
             .ToList();
 
-        var subDepts = catalogs
-            .Select(c => c.SubDepartment?.Name)
-            .Where(n => !string.IsNullOrWhiteSpace(n))
-            .Cast<string>()
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(n => n)
+        var subDeptsByDept = catalogs
+            .GroupBy(c => c.SubDepartment!.Department!.Name, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(g => g.Key)
+            .Select(g => (
+                ParentValue: g.First().SubDepartment!.Department!.Name,
+                ChildValues: (IReadOnlyList<string>)g.Select(c => c.SubDepartment!.Name)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(n => n)
+                    .ToList()))
             .ToList();
 
-        var serviceNames = catalogs
-            .Select(c => c.Name)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(n => n)
+        var servicesBySubDept = catalogs
+            .GroupBy(c => c.SubDepartment!.Name, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(g => g.Key)
+            .Select(g => (
+                ParentValue: g.First().SubDepartment!.Name,
+                ChildValues: (IReadOnlyList<string>)g.Select(c => c.Name)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(n => n)
+                    .ToList()))
             .ToList();
+
+        var workLocationSites = await db.WorkLocations.AsNoTracking()
+            .Where(w => w.IsActive && w.DeletedAtUtc == null)
+            .OrderBy(w => w.SortOrder).ThenBy(w => w.Name)
+            .Select(w => w.Name)
+            .ToListAsync(ct);
+        var onsiteSites = workLocationSites
+            .Where(n => !string.Equals(n, "Onsite", StringComparison.OrdinalIgnoreCase))
+            .Prepend("Client Site")
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var deliverySiteCascades = new List<(string ParentValue, IReadOnlyList<string> ChildValues)>
+        {
+            ("Offsite", ["NA"]),
+            ("Hybrid", ["NA"]),
+            ("Onsite", onsiteSites),
+        };
 
         var isResourceCt = IsResourceContract(contractType);
+        var isAdHoc = string.Equals(projectType?.Trim(), "Short term (Ad-hoc)", StringComparison.OrdinalIgnoreCase);
+
+        var frequencyOptions = isAdHoc
+            ? (IReadOnlyList<string>)["Once"]
+            : isResourceCt
+                ? ["Once", "Half yearly", "Yearly", "NA"]
+                : WbsFrequencies;
+
+        var serviceModelOptions = isResourceCt
+            ? (IReadOnlyList<string>)["NA"]
+            : WbsServiceModels;
+
         var wbsMandatory = new HashSet<string>(WbsMandatoryHeaders, StringComparer.OrdinalIgnoreCase);
-        if (!isResourceCt)
-            wbsMandatory.Remove("Resource Level");
+        if (isResourceCt)
+            wbsMandatory.Add("Resource Level");
 
         var firstCat = catalogs.FirstOrDefault();
+        var defaultDurationDays = Math.Max(1, firstCat?.DefaultDurationDays ?? 5);
+        var defaultDurationHours = defaultDurationDays * 8;
         var nextWeekday = SnapToNextWorkingDay(DateOnly.FromDateTime(DateTime.UtcNow));
-        var sampleEnd = AddWorkingDays(nextWeekday, firstCat?.DefaultDurationDays ?? 5);
+        var sampleEnd = AddWorkingDays(nextWeekday, defaultDurationDays);
+        var firstServiceId = $"WBS-{(existingWbsOffset + 1):D2}";
 
         var example = new[]
         {
-            firstCat?.SubDepartment?.Department?.Name ?? "Services - Testing",
-            firstCat?.SubDepartment?.Name ?? "Service - Testing - AppSec",
-            firstCat?.Code ?? "",
-            firstCat?.Name ?? "Web Application Penetration Testing",
-            "Standard scope assessment",
+            firstCat?.SubDepartment?.Department?.Name ?? "",
+            firstCat?.SubDepartment?.Name ?? "",
+            firstServiceId,
+            firstCat?.Name ?? "",
+            "Standard engagement scope",
             "1",
             isResourceCt ? "L1" : "",
             "Once",
-            "Initial Test",
             "Offsite",
-            "",
+            "NA",
+            isResourceCt ? "NA" : "Initial Test",
             "PDF",
-            firstCat?.DefaultTools ?? "Burp Suite, OWASP ZAP",
+            defaultDurationHours.ToString(),
+            defaultDurationDays.ToString(),
+            defaultDurationHours.ToString(),
+            firstCat?.DefaultTools ?? "",
             nextWeekday.ToString("dd-MM-yyyy"),
             sampleEnd.ToString("dd-MM-yyyy"),
-            (firstCat?.DefaultDurationDays ?? 5).ToString(),
-            "",
-            (firstCat?.DefaultUnitPrice ?? 0m).ToString("0.##"),
-            firstCat?.Abbreviation ?? "",
         };
 
         var dropdowns = new List<(string ColumnHeader, string LookupHeader, IReadOnlyList<string> Values)>
         {
             ("Department", "Departments", departments),
-            ("Sub-Department", "SubDepartments", subDepts),
-            ("Service Name", "Services", serviceNames),
             ("Resource Level", "ResourceLevels", WbsResourceLevels),
-            ("Frequency", "Frequencies", WbsFrequencies),
-            ("Service Model", "ServiceModels", WbsServiceModels),
+            ("Frequency", "Frequencies", frequencyOptions),
             ("Delivery Model", "DeliveryModels", WbsDeliveryModels),
+            ("Service Model", "ServiceModels", serviceModelOptions),
             ("Final Delivery Format", "DeliveryFormats", WbsDeliveryFormats),
         };
 
+        var cascadingDropdowns = new List<CascadingDropdown>();
+        if (subDeptsByDept.Count > 0)
+        {
+            cascadingDropdowns.Add(new CascadingDropdown(
+                ParentColumnHeader: "Department",
+                ChildColumnHeader: "Subdepartment",
+                LookupPrefix: "SubDept_",
+                Groups: subDeptsByDept,
+                ErrorTitle: "Invalid Subdepartment",
+                ErrorMessage: "Select a Department first. Subdepartment must belong to that Department.",
+                InputMessage: "Choose Department first. Only Subdepartments for that Department appear here."));
+        }
+        if (servicesBySubDept.Count > 0)
+        {
+            cascadingDropdowns.Add(new CascadingDropdown(
+                ParentColumnHeader: "Subdepartment",
+                ChildColumnHeader: "Service Name",
+                LookupPrefix: "Svc_",
+                Groups: servicesBySubDept,
+                ErrorTitle: "Invalid Service Name",
+                ErrorMessage: "Select a Subdepartment first. Service Name must belong to that Subdepartment.",
+                InputMessage: "Choose Subdepartment first. Only Services for that Subdepartment appear here."));
+        }
+        cascadingDropdowns.Add(new CascadingDropdown(
+            ParentColumnHeader: "Delivery Model",
+            ChildColumnHeader: "Delivery Site",
+            LookupPrefix: "DelSite_",
+            Groups: deliverySiteCascades,
+            ErrorTitle: "Delivery Site",
+            ErrorMessage: "For Offsite or Hybrid select NA; for Onsite select or enter the client site.",
+            InputMessage: "Offsite/Hybrid -> NA; Onsite -> select a location or enter Client Site.",
+            AllowCustomValue: true));
+
+        var distinctCatalogDefaults = catalogs
+            .GroupBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.First())
+            .ToList();
+
         var instructions = new List<(string Field, string Required, string Rule)>
         {
-            ("Department *", "Mandatory", "Must match an active Department in Project Masters for the selected Contract Type."),
-            ("Sub-Department *", "Mandatory", "Must match the Sub-Department under that Department."),
-            ("Service ID", "Optional", "Catalog code (e.g., PT001). Helpful when multiple services have similar names."),
-            ("Service Name *", "Mandatory", "Must match an active service in Settings -> Project Masters."),
-            ("Qty *", "Mandatory", "Integer >= 1."),
-            (isResourceCt ? "Resource Level *" : "Resource Level", isResourceCt ? "Mandatory" : "Optional (Scope Based)", "L1, L2, or Senior (for Qty > 1 you may also write distribution like 'L1=2, Senior=1' summing to Qty)."),
-            ("Frequency *", "Mandatory", "Once, Half yearly, Yearly (or NA for Resource contract)."),
-            ("Service Model", string.Equals(projectType, "Short term (Ad-hoc)", StringComparison.OrdinalIgnoreCase) ? "Mandatory (Ad-hoc Scope)" : "Optional", "Initial Test, Initial + 1 Re-test, Initial + 2 Re-test, Initial + 3 Re-test."),
+            ("Department *", "Mandatory", $"Must belong to the {(string.IsNullOrWhiteSpace(contractType) ? "selected Contract Type" : contractType)} service group."),
+            ("Subdepartment *", "Mandatory", "Dependent on Department (and Contract Type group)."),
+            ("Service ID", "Auto-Generated", "Auto-generated in WBS-01, WBS-02 format following existing project sequence."),
+            ("Service Name *", "Mandatory", "Dependent on Subdepartment under Project Masters."),
+            ("Description", "Optional", "Optional service deliverables description."),
+            ("Quantity (Qnt) *", "Mandatory", "Integer >= 1."),
+            ("Resource Level", isResourceCt ? "Mandatory (Resource)" : "Optional (Scope)", "Allowed values ONLY: L1, L2, or Senior. For Qty > 1, enter distribution like 'L1=2, Senior=1' summing to Qty (or pick a single level to apply to Qty)."),
+            ("Frequency *", "Mandatory", isAdHoc ? "Once (Short term Ad-hoc)." : "Once, Half yearly, Yearly (or NA for Resource)."),
             ("Delivery Model *", "Mandatory", "Offsite, Onsite, or Hybrid."),
-            ("Delivery Site", "Mandatory when Onsite", "Required whenever Delivery Model is Onsite."),
+            ("Delivery Site", "Dependent on Delivery Model", "Required client/office site when Delivery Model is Onsite; NA (or blank) when Offsite or Hybrid."),
+            ("Service Model", isResourceCt ? "Auto: NA" : "Scope Models", isResourceCt ? "Locked to NA for Resource Contract Type." : "Scope only: Initial Test, Initial + 1 Re-Test, Initial + 2 Re-Tests, Initial + 3 Re-Tests."),
             ("Final Delivery Format *", "Mandatory", "PDF, Excel, Squad 1, or Other Toolbase."),
-            ("Tools *", "Mandatory", "Required tools list (e.g., Burp Suite, Nessus)."),
-            ("WBS Start Date *", "Mandatory", "Must be a weekday (Mon-Fri) in DD-MM-YYYY or YYYY-MM-DD format."),
-            ("WBS End Date", "Optional", "Must be a weekday >= Start Date. Leave blank to auto-calculate from Frequency / Duration (Days)."),
-            ("Duration (Days) *", "Mandatory", "Positive integer > 0 working days."),
+            ("Duration (Hours)", "Auto / Editable", "Working hours for 1 unit (auto-filled as Catalog Default Days x 8)."),
+            ("Total Days / Total Hours", "Auto-Calculated", "Total Days = Qty x (Duration Hours / 8); Total Hours = Qty x Duration Hours."),
+            ("Tools", "Auto / Editable", "Required tools (auto-filled from Service Catalog defaults if blank)."),
+            ("WBS Start Date", "Auto-Filled", "Auto-filled to next working day (Mon-Fri) if blank; weekends are not allowed."),
+            ("WBS End Date", "Auto-Filled", "Auto-filled from Start Date, Frequency & Duration Hours if blank; must be weekday >= Start Date."),
         };
 
         return BulkExcelHelper.BuildTemplateWorkbook(
@@ -705,13 +966,70 @@ public sealed class ProjectBulkImportService(
             wbsMandatory,
             example,
             dropdowns,
-            instructions);
+            instructions,
+            cascadingDropdowns,
+            configureWorkbook: (sheet, lookups, startLookupCol) =>
+            {
+                var svcNameCol = startLookupCol;
+                var svcHoursCol = startLookupCol + 1;
+                var svcToolsCol = startLookupCol + 2;
+                var defaultDateCol = startLookupCol + 3;
+
+                lookups.Cell(1, svcNameCol).Value = "DefaultSvcName";
+                lookups.Cell(1, svcHoursCol).Value = "DefaultDurationHours";
+                lookups.Cell(1, svcToolsCol).Value = "DefaultTools";
+                lookups.Cell(1, defaultDateCol).Value = "DefaultWbsStartDate";
+
+                for (var i = 0; i < distinctCatalogDefaults.Count; i++)
+                {
+                    var cat = distinctCatalogDefaults[i];
+                    var lr = i + 2;
+                    lookups.Cell(lr, svcNameCol).Value = cat.Name;
+                    lookups.Cell(lr, svcHoursCol).Value = Math.Max(1, cat.DefaultDurationDays ?? 5) * 8;
+                    lookups.Cell(lr, svcToolsCol).Value = cat.DefaultTools ?? string.Empty;
+                }
+
+                var startDateCell = lookups.Cell(2, defaultDateCol);
+                startDateCell.Value = nextWeekday.ToDateTime(TimeOnly.MinValue);
+                startDateCell.Style.DateFormat.Format = "dd-mm-yyyy";
+
+                var svcNameLetter = XLHelper.GetColumnLetterFromNumber(svcNameCol);
+                var svcToolsLetter = XLHelper.GetColumnLetterFromNumber(svcToolsCol);
+                var defaultDateLetter = XLHelper.GetColumnLetterFromNumber(defaultDateCol);
+                var lastMetaRow = Math.Max(2, distinctCatalogDefaults.Count + 1);
+                var metaRange = $"Lookups!${svcNameLetter}$2:${svcToolsLetter}${lastMetaRow}";
+
+                // Columns: 3=Service ID, 4=Service Name, 6=Qty, 8=Frequency, 11=Service Model,
+                // 13=Duration(Hours), 14=Total Days, 15=Total Hours, 16=Tools, 17=WBS Start Date, 18=WBS End Date
+                sheet.Column(17).Style.DateFormat.Format = "dd-mm-yyyy";
+                sheet.Column(18).Style.DateFormat.Format = "dd-mm-yyyy";
+
+                for (var r = 2; r <= BulkExcelHelper.MaxRows + 1; r++)
+                {
+                    sheet.Cell(r, 3).FormulaA1 = $"IF(D{r}=\"\",\"\",\"WBS-\"&TEXT(ROW()-1+{existingWbsOffset},\"00\"))";
+                    if (isResourceCt)
+                    {
+                        sheet.Cell(r, 11).FormulaA1 = $"IF(D{r}=\"\",\"\",\"NA\")";
+                    }
+                    sheet.Cell(r, 13).FormulaA1 = $"IF(D{r}=\"\",\"\",IFERROR(VLOOKUP(D{r},{metaRange},2,FALSE),40))";
+                    sheet.Cell(r, 14).FormulaA1 = $"IF(OR(D{r}=\"\",F{r}=\"\",M{r}=\"\"),\"\",F{r}*ROUNDUP(M{r}/8,0))";
+                    sheet.Cell(r, 15).FormulaA1 = $"IF(OR(D{r}=\"\",F{r}=\"\",M{r}=\"\"),\"\",F{r}*M{r})";
+                    sheet.Cell(r, 16).FormulaA1 = $"IF(D{r}=\"\",\"\",IFERROR(VLOOKUP(D{r},{metaRange},3,FALSE),\"\"))";
+                    sheet.Cell(r, 17).FormulaA1 = $"IF(D{r}=\"\",\"\",Lookups!${defaultDateLetter}$2)";
+                    sheet.Cell(r, 18).FormulaA1 =
+                        $"IF(OR(D{r}=\"\",Q{r}=\"\",M{r}=\"\"),\"\"," +
+                        $"IF(H{r}=\"Half yearly\",IF(WEEKDAY(EDATE(Q{r},6),2)>5,EDATE(Q{r},6)-(WEEKDAY(EDATE(Q{r},6),2)-5),EDATE(Q{r},6))," +
+                        $"IF(H{r}=\"Yearly\",IF(WEEKDAY(EDATE(Q{r},12),2)>5,EDATE(Q{r},12)-(WEEKDAY(EDATE(Q{r},12),2)-5),EDATE(Q{r},12))," +
+                        $"WORKDAY(Q{r},MAX(0,ROUNDUP(M{r}/8,0)-1)))))";
+                }
+            });
     }
 
     public async Task<WbsBulkValidationResult> ValidateWbsRowsAsync(
         Stream stream,
         string? contractType,
         string? projectType,
+        IReadOnlyCollection<string>? existingTaskIds = null,
         CancellationToken ct = default)
     {
         using var workbook = new XLWorkbook(stream);
@@ -720,12 +1038,19 @@ public sealed class ProjectBulkImportService(
 
         var headerMap = BulkExcelHelper.ReadHeaders(sheet);
         BulkExcelHelper.AddAliases(headerMap,
+            ("Sub-Department", "Subdepartment"),
+            ("Sub Department", "Subdepartment"),
             ("Service Code", "Service ID"),
             ("Task ID", "Service ID"),
+            ("Qty", "Quantity (Qnt)"),
+            ("Quantity", "Quantity (Qnt)"),
+            ("Qnt", "Quantity (Qnt)"),
             ("Location", "Delivery Model"),
             ("Location Type", "Delivery Model"),
             ("Site", "Delivery Site"),
             ("Delivery Format", "Final Delivery Format"),
+            ("Duration (Hrs)", "Duration (Hours)"),
+            ("Duration Hours", "Duration (Hours)"),
             ("Start Date", "WBS Start Date"),
             ("End Date", "WBS End Date"),
             ("Duration Days", "Duration (Days)"),
@@ -758,16 +1083,28 @@ public sealed class ProjectBulkImportService(
             .Where(c => c.IsActive)
             .ToListAsync(ct);
 
+        var departmentsAll = await db.ServiceDepartments.AsNoTracking()
+            .Include(d => d.Group)
+            .Where(d => d.IsActive)
+            .ToListAsync(ct);
+
         var isResourceCt = IsResourceContract(contractType);
+        var isScopeCt = IsScopeContract(contractType);
         var isAdHoc = string.Equals(projectType?.Trim(), "Short term (Ad-hoc)", StringComparison.OrdinalIgnoreCase);
+
+        var takenTaskIds = new HashSet<string>(
+            (existingTaskIds ?? []).Where(id => !string.IsNullOrWhiteSpace(id)).Select(id => id.Trim()),
+            StringComparer.OrdinalIgnoreCase);
+        var nextWbsSeq = GetMaxWbsSequenceNumber(takenTaskIds) + 1;
 
         var validatedServices = new List<ValidatedWbsServiceRowDto>();
         var errors = new List<BulkRowError>();
+        var defaultWorkingStart = SnapToNextWorkingDay(DateOnly.FromDateTime(DateTime.UtcNow));
 
         foreach (var (rowNum, cells) in rawRows)
         {
             var deptRaw = BulkExcelHelper.Get(cells, "Department");
-            var subDeptRaw = BulkExcelHelper.Get(cells, "Sub-Department");
+            var subDeptRaw = BulkExcelHelper.Get(cells, "Subdepartment");
             var taskIdRaw = BulkExcelHelper.Get(cells, "Service ID");
             var serviceNameRaw = BulkExcelHelper.Get(cells, "Service Name");
             var recordLabel = !string.IsNullOrWhiteSpace(serviceNameRaw) ? serviceNameRaw : $"Row {rowNum}";
@@ -775,17 +1112,23 @@ public sealed class ProjectBulkImportService(
             void Err(string field, string msg) => errors.Add(new BulkRowError(rowNum, recordLabel, field, msg));
 
             if (string.IsNullOrWhiteSpace(deptRaw)) Err("Department", "Department is required.");
-            if (string.IsNullOrWhiteSpace(subDeptRaw)) Err("Sub-Department", "Sub-Department is required.");
+            if (string.IsNullOrWhiteSpace(subDeptRaw)) Err("Subdepartment", "Subdepartment is required.");
             if (string.IsNullOrWhiteSpace(serviceNameRaw) && string.IsNullOrWhiteSpace(taskIdRaw))
                 Err("Service Name", "Service Name is required.");
 
-            // Find matching catalog entry
+            // Strictly enforce Contract Type -> Department -> Subdepartment -> Service Name hierarchy
             var catalogMatches = catalogs.AsEnumerable();
             if (!string.IsNullOrWhiteSpace(contractType))
             {
-                var ctFiltered = catalogMatches.Where(c =>
-                    string.Equals(c.SubDepartment?.Department?.Group?.Name, contractType.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
-                if (ctFiltered.Count > 0) catalogMatches = ctFiltered;
+                catalogMatches = catalogMatches.Where(c => MatchesContractGroup(c.SubDepartment?.Department?.Group, contractType));
+                if (!string.IsNullOrWhiteSpace(deptRaw))
+                {
+                    var matchingDept = departmentsAll.FirstOrDefault(d => string.Equals(d.Name, deptRaw, StringComparison.OrdinalIgnoreCase));
+                    if (matchingDept is not null && !MatchesContractGroup(matchingDept.Group, contractType))
+                    {
+                        Err("Department", $"Department '{deptRaw}' belongs to '{matchingDept.Group?.Name}', not '{contractType}'.");
+                    }
+                }
             }
             if (!string.IsNullOrWhiteSpace(deptRaw))
             {
@@ -798,24 +1141,26 @@ public sealed class ProjectBulkImportService(
                     string.Equals(c.SubDepartment?.Name, subDeptRaw, StringComparison.OrdinalIgnoreCase));
             }
 
-            var catalog = (!string.IsNullOrWhiteSpace(taskIdRaw)
-                    ? catalogMatches.FirstOrDefault(c => string.Equals(c.Code, taskIdRaw, StringComparison.OrdinalIgnoreCase))
+            var matchedList = catalogMatches.ToList();
+            var catalog = (!string.IsNullOrWhiteSpace(serviceNameRaw)
+                    ? matchedList.FirstOrDefault(c => string.Equals(c.Name, serviceNameRaw, StringComparison.OrdinalIgnoreCase))
                     : null)
-                ?? (!string.IsNullOrWhiteSpace(serviceNameRaw)
-                    ? catalogMatches.FirstOrDefault(c => string.Equals(c.Name, serviceNameRaw, StringComparison.OrdinalIgnoreCase))
+                ?? (!string.IsNullOrWhiteSpace(taskIdRaw) && !taskIdRaw.StartsWith("WBS-", StringComparison.OrdinalIgnoreCase)
+                    ? matchedList.FirstOrDefault(c => string.Equals(c.Code, taskIdRaw, StringComparison.OrdinalIgnoreCase))
                     : null);
 
             if (catalog is null && (!string.IsNullOrWhiteSpace(deptRaw) || !string.IsNullOrWhiteSpace(serviceNameRaw)))
             {
-                Err("Service Name", $"Service '{serviceNameRaw}' under '{deptRaw} -> {subDeptRaw}' was not found in Project Masters.");
+                Err("Service Name", $"Service '{serviceNameRaw}' under '{deptRaw} -> {subDeptRaw}' was not found in Project Masters{(string.IsNullOrWhiteSpace(contractType) ? "" : $" for Contract Type '{contractType}'")}.");
             }
 
-            var isResourceDeptRow = isResourceCt || IsResourceDept(deptRaw);
+            var isResourceDeptRow = isResourceCt
+                || (!isScopeCt && (MatchesContractGroup(catalog?.SubDepartment?.Department?.Group, "Resource") || IsResourceDept(deptRaw)));
 
-            var qtyRaw = BulkExcelHelper.Get(cells, "Qty");
+            var qtyRaw = BulkExcelHelper.Get(cells, "Quantity (Qnt)");
             var qty = BulkExcelHelper.ParseInt(qtyRaw);
             if (string.IsNullOrWhiteSpace(qtyRaw) || !qty.HasValue || qty.Value < 1)
-                Err("Qty", "Qty must be an integer >= 1.");
+                Err("Quantity (Qnt)", "Quantity (Qnt) must be an integer >= 1.");
 
             var resourceLevelRaw = BulkExcelHelper.Get(cells, "Resource Level");
             var requireResourceLevel = !string.IsNullOrWhiteSpace(contractType) ? isResourceCt : isResourceDeptRow;
@@ -830,6 +1175,8 @@ public sealed class ProjectBulkImportService(
                 Err("Frequency", "Frequency is required.");
             else if (matchedFreq is null)
                 Err("Frequency", $"Invalid Frequency '{freqRaw}'. Allowed: {string.Join(", ", WbsFrequencies)}.");
+            else if (isAdHoc && !string.Equals(matchedFreq, "Once", StringComparison.OrdinalIgnoreCase))
+                Err("Frequency", "Frequency must be 'Once' for Short term (Ad-hoc) projects.");
 
             var deliveryModelRaw = BulkExcelHelper.Get(cells, "Delivery Model");
             var matchedDeliveryModel = WbsDeliveryModels.FirstOrDefault(m => string.Equals(m, deliveryModelRaw, StringComparison.OrdinalIgnoreCase));
@@ -838,19 +1185,35 @@ public sealed class ProjectBulkImportService(
             else if (matchedDeliveryModel is null)
                 Err("Delivery Model", $"Invalid Delivery Model '{deliveryModelRaw}'. Allowed: {string.Join(", ", WbsDeliveryModels)}.");
 
-            var deliverySite = BulkExcelHelper.Get(cells, "Delivery Site");
-            if (string.Equals(matchedDeliveryModel, "Onsite", StringComparison.OrdinalIgnoreCase) && string.IsNullOrWhiteSpace(deliverySite))
-                Err("Delivery Site", "Delivery Site is required when Delivery Model is Onsite.");
+            var deliverySiteRaw = BulkExcelHelper.Get(cells, "Delivery Site");
+            var isDeliverySiteNa = string.IsNullOrWhiteSpace(deliverySiteRaw)
+                || string.Equals(deliverySiteRaw, "NA", StringComparison.OrdinalIgnoreCase)
+                || deliverySiteRaw is "-" or "—";
+            if (string.Equals(matchedDeliveryModel, "Onsite", StringComparison.OrdinalIgnoreCase))
+            {
+                if (isDeliverySiteNa)
+                    Err("Delivery Site", "Delivery Site is required when Delivery Model is Onsite.");
+            }
+            else if (matchedDeliveryModel is not null && !isDeliverySiteNa)
+            {
+                Err("Delivery Site", $"Delivery Site must be blank or 'NA' when Delivery Model is {matchedDeliveryModel}.");
+            }
 
             var serviceModelRaw = BulkExcelHelper.Get(cells, "Service Model");
-            var matchedServiceModel = isResourceDeptRow
-                ? "NA"
-                : WbsServiceModels.FirstOrDefault(m => string.Equals(m, serviceModelRaw, StringComparison.OrdinalIgnoreCase));
-
-            if (!isResourceDeptRow)
+            string? matchedServiceModel;
+            if (isResourceDeptRow)
             {
-                if (isAdHoc && string.IsNullOrWhiteSpace(serviceModelRaw))
-                    Err("Service Model", "Service Model is required for Short term (Ad-hoc) projects.");
+                if (!string.IsNullOrWhiteSpace(serviceModelRaw) && !string.Equals(serviceModelRaw, "NA", StringComparison.OrdinalIgnoreCase))
+                    Err("Service Model", "Service Model must be 'NA' for Resource Contract Type.");
+                matchedServiceModel = "NA";
+            }
+            else
+            {
+                matchedServiceModel = NormalizeScopeServiceModel(serviceModelRaw);
+                if (string.Equals(serviceModelRaw, "NA", StringComparison.OrdinalIgnoreCase))
+                    Err("Service Model", $"Service Model cannot be 'NA' for Scope Contract Type. Allowed: {string.Join(", ", WbsServiceModels)}.");
+                else if (isAdHoc && string.IsNullOrWhiteSpace(serviceModelRaw))
+                    Err("Service Model", "Service Model is required for Short term (Ad-hoc) Scope projects.");
                 else if (!string.IsNullOrWhiteSpace(serviceModelRaw) && matchedServiceModel is null)
                     Err("Service Model", $"Invalid Service Model '{serviceModelRaw}'. Allowed: {string.Join(", ", WbsServiceModels)}.");
             }
@@ -868,19 +1231,48 @@ public sealed class ProjectBulkImportService(
             if (string.IsNullOrWhiteSpace(tools))
                 Err("Tools", "Tools is required.");
 
-            var durationRaw = BulkExcelHelper.Get(cells, "Duration (Days)");
-            var durationDays = BulkExcelHelper.ParseInt(durationRaw) ?? catalog?.DefaultDurationDays;
-            if (!durationDays.HasValue || durationDays.Value <= 0)
-                Err("Duration (Days)", "Duration (Days) must be an integer > 0.");
-
+            // Dates & Duration resolution (auto-fills Start/End/DurationHours when omitted)
             var startRaw = BulkExcelHelper.Get(cells, "WBS Start Date");
             var startDate = BulkExcelHelper.ParseDate(startRaw);
-            if (string.IsNullOrWhiteSpace(startRaw))
-                Err("WBS Start Date", "WBS Start Date is required.");
-            else if (!startDate.HasValue)
-                Err("WBS Start Date", $"Invalid WBS Start Date '{startRaw}'. Use DD-MM-YYYY or YYYY-MM-DD.");
-            else if (IsWeekend(startDate.Value))
-                Err("WBS Start Date", "WBS Start Date cannot be on a Saturday or Sunday.");
+            if (!string.IsNullOrWhiteSpace(startRaw))
+            {
+                if (!startDate.HasValue)
+                    Err("WBS Start Date", $"Invalid WBS Start Date '{startRaw}'. Use DD-MM-YYYY or YYYY-MM-DD.");
+                else if (IsWeekend(startDate.Value))
+                    Err("WBS Start Date", "WBS Start Date cannot be on a Saturday or Sunday.");
+            }
+            else
+            {
+                startDate = defaultWorkingStart;
+            }
+
+            var durationHoursRaw = BulkExcelHelper.Get(cells, "Duration (Hours)");
+            var durationDaysRaw = BulkExcelHelper.Get(cells, "Duration (Days)");
+            int? parsedDurationHours = null;
+            int? parsedDurationDays = null;
+
+            if (!string.IsNullOrWhiteSpace(durationHoursRaw))
+            {
+                var h = BulkExcelHelper.ParseInt(durationHoursRaw);
+                if (!h.HasValue || h.Value <= 0)
+                    Err("Duration (Hours)", "Duration (Hours) must be a positive integer > 0.");
+                else
+                {
+                    parsedDurationHours = h.Value;
+                    parsedDurationDays = Math.Max(1, (int)Math.Ceiling(h.Value / 8.0m));
+                }
+            }
+            else if (!string.IsNullOrWhiteSpace(durationDaysRaw))
+            {
+                var d = BulkExcelHelper.ParseInt(durationDaysRaw);
+                if (!d.HasValue || d.Value <= 0)
+                    Err("Duration (Days)", "Duration (Days) must be a positive integer > 0.");
+                else
+                {
+                    parsedDurationDays = d.Value;
+                    parsedDurationHours = d.Value * 8;
+                }
+            }
 
             var endRaw = BulkExcelHelper.Get(cells, "WBS End Date");
             var endDate = BulkExcelHelper.ParseDate(endRaw);
@@ -893,13 +1285,22 @@ public sealed class ProjectBulkImportService(
                 else if (startDate.HasValue && endDate.Value < startDate.Value)
                     Err("WBS End Date", "WBS End Date cannot be before WBS Start Date.");
             }
-            else if (startDate.HasValue && durationDays.HasValue && durationDays.Value > 0)
+
+            var durationDays = parsedDurationDays
+                ?? (startDate.HasValue && endDate.HasValue && endDate.Value >= startDate.Value
+                    ? CountWorkingDays(startDate.Value, endDate.Value)
+                    : catalog?.DefaultDurationDays ?? 5);
+            if (durationDays <= 0) durationDays = Math.Max(1, catalog?.DefaultDurationDays ?? 5);
+
+            var durationHours = parsedDurationHours ?? (durationDays * 8);
+
+            if (string.IsNullOrWhiteSpace(endRaw) && startDate.HasValue)
             {
                 endDate = matchedFreq switch
                 {
                     "Half yearly" => AddCalendarMonthsWorking(startDate.Value, 6),
                     "Yearly" => AddCalendarMonthsWorking(startDate.Value, 12),
-                    _ => AddWorkingDays(startDate.Value, durationDays.Value),
+                    _ => AddWorkingDays(startDate.Value, durationDays),
                 };
             }
 
@@ -910,18 +1311,22 @@ public sealed class ProjectBulkImportService(
             if (!unitPrice.HasValue || unitPrice.Value < 0)
                 Err("Unit Price", "Unit Price must be a non-negative number.");
 
-            if (catalog is not null && qty.HasValue && qty.Value >= 1 && durationDays.HasValue && durationDays.Value > 0 && startDate.HasValue && endDate.HasValue)
+            if (catalog is not null && qty.HasValue && qty.Value >= 1 && startDate.HasValue && endDate.HasValue)
             {
+                while (takenTaskIds.Contains($"WBS-{nextWbsSeq:D2}"))
+                    nextWbsSeq++;
+                var generatedWbsTaskId = $"WBS-{nextWbsSeq:D2}";
+                takenTaskIds.Add(generatedWbsTaskId);
+                nextWbsSeq++;
+
                 var qVal = qty.Value;
-                var dDays = durationDays.Value;
-                var dHrs = dDays * 8;
-                var tDays = qVal * dDays;
-                var tHrs = qVal * dHrs;
+                var tDays = qVal * durationDays;
+                var tHrs = qVal * durationHours;
                 var uPrice = unitPrice ?? 0m;
 
                 validatedServices.Add(new ValidatedWbsServiceRowDto(
                     ServiceCatalogId: catalog.Id,
-                    TaskId: !string.IsNullOrWhiteSpace(taskIdRaw) ? taskIdRaw : catalog.Code,
+                    TaskId: generatedWbsTaskId,
                     Department: catalog.SubDepartment?.Department?.Name ?? deptRaw,
                     SubDepartment: catalog.SubDepartment?.Name ?? subDeptRaw,
                     ServiceName: catalog.Name,
@@ -932,13 +1337,13 @@ public sealed class ProjectBulkImportService(
                     Frequency: matchedFreq ?? "Once",
                     ServiceModel: matchedServiceModel ?? (isResourceDeptRow ? "NA" : ""),
                     DeliveryModel: matchedDeliveryModel ?? "Offsite",
-                    DeliverySite: string.Equals(matchedDeliveryModel, "Onsite", StringComparison.OrdinalIgnoreCase) ? deliverySite : null,
+                    DeliverySite: string.Equals(matchedDeliveryModel, "Onsite", StringComparison.OrdinalIgnoreCase) ? deliverySiteRaw : null,
                     FinalDeliveryFormat: matchedFormat ?? "PDF",
                     Tools: tools,
                     StartDate: startDate.Value,
                     EndDate: endDate.Value,
-                    DurationDays: dDays,
-                    DurationHours: dHrs,
+                    DurationDays: durationDays,
+                    DurationHours: durationHours,
                     TotalDays: tDays,
                     TotalHours: tHrs,
                     UnitPrice: uPrice,
@@ -965,7 +1370,12 @@ public sealed class ProjectBulkImportService(
         var project = await db.Projects.FirstOrDefaultAsync(p => p.Id == projectId, ct)
             ?? throw new NotFoundException($"Project with ID '{projectId}' was not found.");
 
-        var validation = await ValidateWbsRowsAsync(stream, project.ContractType, project.ProjectType, ct);
+        var existingTaskIds = await db.ProjectServices.AsNoTracking()
+            .Where(s => s.ProjectId == projectId && s.DeletedAtUtc == null && s.ChangeStatus != "Deleted" && s.TaskId != null)
+            .Select(s => s.TaskId!)
+            .ToListAsync(ct);
+
+        var validation = await ValidateWbsRowsAsync(stream, project.ContractType, project.ProjectType, existingTaskIds, ct);
         if (validation.Summary.Errors.Count > 0)
             return validation.Summary;
 
@@ -974,6 +1384,13 @@ public sealed class ProjectBulkImportService(
             .MaxAsync(s => (int?)s.SortOrder, ct) ?? 0;
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+        if (string.Equals(project.WbsStatus, "draft", StringComparison.OrdinalIgnoreCase))
+        {
+            project.WbsStatus = "assigned";
+            project.WbsSubStatus = "WBS Assigned";
+            await db.SaveChangesAsync(ct);
+        }
 
         var sort = existingMaxSort;
         foreach (var row in validation.Services)
@@ -1004,7 +1421,8 @@ public sealed class ProjectBulkImportService(
                     UnitPrice: row.UnitPrice,
                     SortOrder: sort,
                     GenerateInvoices: true,
-                    ServiceAbbreviation: row.ServiceAbbreviation),
+                    ServiceAbbreviation: row.ServiceAbbreviation,
+                    DurationHours: row.DurationHours),
                 ct);
         }
 
@@ -1313,6 +1731,58 @@ public sealed class ProjectBulkImportService(
     private static bool IsResourceContract(string? ct) =>
         !string.IsNullOrWhiteSpace(ct) && ct.Trim().StartsWith("resource", StringComparison.OrdinalIgnoreCase);
 
+    private static bool IsScopeContract(string? ct) =>
+        !string.IsNullOrWhiteSpace(ct) && ct.Trim().StartsWith("scope", StringComparison.OrdinalIgnoreCase);
+
+    private static bool MatchesContractGroup(MstServiceGroup? group, string? contractType)
+    {
+        if (group is null || string.IsNullOrWhiteSpace(contractType)) return true;
+        if (IsResourceContract(contractType))
+            return string.Equals(group.Code, "RESOURCE", StringComparison.OrdinalIgnoreCase) || IsResourceContract(group.Name);
+        if (IsScopeContract(contractType))
+            return string.Equals(group.Code, "SCOPE", StringComparison.OrdinalIgnoreCase) || IsScopeContract(group.Name);
+        return string.Equals(group.Name, contractType.Trim(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static string? NormalizeScopeServiceModel(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var direct = WbsServiceModels.FirstOrDefault(m => string.Equals(m, raw.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (direct is not null) return direct;
+        return raw.Trim().ToLowerInvariant() switch
+        {
+            "initial + 1 re-tests" => "Initial + 1 Re-Test",
+            "initial + 2 re-test" => "Initial + 2 Re-Tests",
+            "initial + 3 re-test" => "Initial + 3 Re-Tests",
+            _ => null,
+        };
+    }
+
+    internal static int GetMaxWbsSequenceNumber(IEnumerable<string> taskIds)
+    {
+        var max = 0;
+        foreach (var id in taskIds)
+        {
+            var match = Regex.Match(id ?? string.Empty, @"^WBS-(\d+)$", RegexOptions.IgnoreCase);
+            if (match.Success && int.TryParse(match.Groups[1].Value, out var n) && n > max)
+                max = n;
+        }
+        return max;
+    }
+
+    private static int CountWorkingDays(DateOnly start, DateOnly end)
+    {
+        if (end < start) return 0;
+        var count = 0;
+        var d = start;
+        while (d <= end)
+        {
+            if (!IsWeekend(d)) count++;
+            d = d.AddDays(1);
+        }
+        return count;
+    }
+
     private static bool IsResourceDept(string? dept) =>
         !string.IsNullOrWhiteSpace(dept) && dept.Trim().Equals("Resource", StringComparison.OrdinalIgnoreCase);
 
@@ -1349,6 +1819,215 @@ public sealed class ProjectBulkImportService(
         return IsWeekend(next) ? SnapToPrevWorkingDay(next) : next;
     }
 
+    private async Task<List<Employee>> LoadActiveEmployeesWithRolesAsync(CancellationToken ct) =>
+        await db.Employees.AsNoTracking()
+            .Include(e => e.Designation)
+                .ThenInclude(d => d!.DefaultRole)
+            .Where(e => e.DeletedAtUtc == null && (e.Status == null || e.Status == "Active"))
+            .OrderBy(e => e.FirstName).ThenBy(e => e.LastName)
+            .ToListAsync(ct);
+
+    private async Task<Dictionary<Guid, string>> LoadRbacRolesByDesignationAsync(CancellationToken ct)
+    {
+        var maps = await db.OrgRoleMaps.AsNoTracking()
+            .Include(m => m.RbacRole)
+            .Where(m => m.DeletedAtUtc == null && m.RbacRole != null)
+            .Select(m => new { m.DesignationId, RoleName = m.RbacRole!.Name })
+            .ToListAsync(ct);
+
+        var dict = new Dictionary<Guid, string>();
+        foreach (var item in maps)
+            dict.TryAdd(item.DesignationId, item.RoleName);
+        return dict;
+    }
+
+    private async Task<Dictionary<Guid, string>> LoadOnFloorRolesByDesignationAsync(CancellationToken ct)
+    {
+        var floors = await db.OnFloorRoles.AsNoTracking()
+            .Where(r => r.DeletedAtUtc == null)
+            .OrderBy(r => r.CreatedAtUtc)
+            .Select(r => new { r.DesignationId, r.Name })
+            .ToListAsync(ct);
+
+        var dict = new Dictionary<Guid, string>();
+        foreach (var item in floors)
+            dict.TryAdd(item.DesignationId, item.Name);
+        return dict;
+    }
+
+    private static string FormatEmployeeName(Employee e) => $"{e.FirstName} {e.LastName}".Trim();
+
+    private static string NormalizeDesignation(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return string.Empty;
+        var collapsed = Regex.Replace(value.Trim(), @"\s+", " ");
+        return Regex.Replace(collapsed, @"\s*-\s*", " - ").ToLowerInvariant();
+    }
+
+    private static string NormalizeOnFloorRoleName(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return string.Empty;
+        var collapsed = Regex.Replace(value.Trim(), @"\s+", " ");
+        return Regex.Replace(collapsed, @"\s+\([^)]+\)\s*$", "").Trim().ToLowerInvariant();
+    }
+
+    private static bool IsEngagementManager(Employee employee, IReadOnlyDictionary<Guid, string> rbacByDesignation)
+    {
+        if (employee.Designation is null) return false;
+        var normalized = NormalizeDesignation(employee.Designation.Name);
+        if (normalized is
+            "delivery account manager - i" or
+            "delivery account manager - ii" or
+            "senior delivery account manager - i" or
+            "senior delivery account manager - ii" or
+            "engagement manager")
+        {
+            return true;
+        }
+
+        var roleName = rbacByDesignation.TryGetValue(employee.Designation.Id, out var mapped)
+            ? mapped
+            : employee.Designation.DefaultRole?.Name;
+        return string.Equals(roleName?.Trim(), "EngagementManager", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsSalesPerson(Employee employee, IReadOnlyDictionary<Guid, string> rbacByDesignation)
+    {
+        if (employee.Designation is null) return false;
+        var normalized = NormalizeDesignation(employee.Designation.Name);
+        if (normalized is
+            "business development associate - i" or
+            "customer success representative - ii" or
+            "sales manager")
+        {
+            return true;
+        }
+
+        var roleName = rbacByDesignation.TryGetValue(employee.Designation.Id, out var mapped)
+            ? mapped
+            : employee.Designation.DefaultRole?.Name;
+        return string.Equals(roleName?.Trim(), "Sales Manager", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsProjectManager(Employee employee, IReadOnlyDictionary<Guid, string> floorByDesignation)
+    {
+        if (!employee.DesignationId.HasValue) return false;
+        if (!floorByDesignation.TryGetValue(employee.DesignationId.Value, out var floorName)) return false;
+        var normalized = NormalizeOnFloorRoleName(floorName);
+        return normalized is "manager" or "project manager";
+    }
+
+    private static bool IsSeniorProjectManager(Employee employee, IReadOnlyDictionary<Guid, string> floorByDesignation)
+    {
+        if (!employee.DesignationId.HasValue) return false;
+        if (!floorByDesignation.TryGetValue(employee.DesignationId.Value, out var floorName)) return false;
+        var normalized = NormalizeOnFloorRoleName(floorName);
+        return normalized is "sr. manager" or "senior manager" or "senior project manager";
+    }
+
+    internal static IReadOnlyList<(string ParentValue, IReadOnlyList<string> ChildValues)> BuildSubVentureCascadeGroups(
+        IReadOnlyList<Client> clients)
+    {
+        var result = new List<(string ParentValue, IReadOnlyList<string> ChildValues)>();
+        foreach (var group in clients
+            .Where(c => !string.IsNullOrWhiteSpace(c.Name))
+            .GroupBy(c => c.Name.Trim(), StringComparer.OrdinalIgnoreCase)
+            .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            var subVentures = group
+                .SelectMany(c => c.SubVentures.Where(s => s.DeletedAtUtc == null))
+                .Select(s => s.Name.Trim())
+                .Where(n => n.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (subVentures.Count > 0)
+                result.Add((group.Key, subVentures));
+        }
+
+        return result;
+    }
+
+    internal static IReadOnlyList<CascadingDropdown>? BuildProjectTemplateCascadingDropdowns(
+        IReadOnlyList<(string ParentValue, IReadOnlyList<string> ChildValues)> subVentureGroups,
+        IReadOnlyList<(string ParentValue, IReadOnlyList<string> ChildValues)> projectTypeGroups)
+    {
+        var list = new List<CascadingDropdown>();
+        if (subVentureGroups.Count > 0)
+        {
+            list.Add(new CascadingDropdown(
+                ParentColumnHeader: "Customer Name",
+                ChildColumnHeader: "Subventure Name",
+                LookupPrefix: "SubVent_",
+                Groups: subVentureGroups,
+                ErrorTitle: "Invalid Subventure Name",
+                ErrorMessage: "Select Customer Name first. Subventure Name must belong to the chosen Customer.",
+                InputMessage: "Choose Customer Name in this row first. Only sub-ventures under that Customer appear in this list."));
+        }
+
+        if (projectTypeGroups.Count > 0)
+        {
+            list.Add(new CascadingDropdown(
+                ParentColumnHeader: "Contract Type",
+                ChildColumnHeader: "Project Type",
+                LookupPrefix: "ProjType_",
+                Groups: projectTypeGroups,
+                ErrorTitle: "Invalid Project Type",
+                ErrorMessage: "Select Contract Type first. Project Type must belong to the chosen Contract Type.",
+                InputMessage: "Choose Contract Type in this row first. Allowed Project Types depend on Contract Type."));
+        }
+
+        return list.Count > 0 ? list : null;
+    }
+
+    internal static IReadOnlyList<(string ParentValue, IReadOnlyList<string> ChildValues)> BuildProjectTypeCascadeGroups(
+        IReadOnlyList<string> contractTypes,
+        IReadOnlyList<Catalogs.Models.MstScreenOption> screenOptions)
+    {
+        var result = new List<(string ParentValue, IReadOnlyList<string> ChildValues)>();
+        foreach (var ctName in contractTypes)
+        {
+            var matched = screenOptions
+                .Where(o =>
+                    !string.IsNullOrWhiteSpace(o.ParentName) &&
+                    (string.Equals(o.ParentName, ctName, StringComparison.OrdinalIgnoreCase) ||
+                     (IsResourceContract(ctName) && IsResourceContract(o.ParentName)) ||
+                     (IsScopeContract(ctName) && IsScopeContract(o.ParentName))))
+                .Select(o => o.Name.Trim())
+                .Where(n => n.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (matched.Count == 0)
+            {
+                matched = IsResourceContract(ctName)
+                    ? ["Long Term"]
+                    : ["Short term (Ad-hoc)", "Long Term"];
+            }
+
+            result.Add((ctName, matched));
+        }
+
+        return result;
+    }
+
+    internal static IReadOnlyList<string> GetAllowedProjectTypesForContract(
+        string contractType,
+        IReadOnlyList<(string ParentValue, IReadOnlyList<string> ChildValues)> groups)
+    {
+        var match = groups.FirstOrDefault(g =>
+            string.Equals(g.ParentValue, contractType?.Trim(), StringComparison.OrdinalIgnoreCase) ||
+            (IsResourceContract(contractType) && IsResourceContract(g.ParentValue)) ||
+            (IsScopeContract(contractType) && IsScopeContract(g.ParentValue)));
+        if (match.ChildValues is { Count: > 0 })
+            return match.ChildValues;
+
+        return IsResourceContract(contractType)
+            ? ["Long Term"]
+            : ["Short term (Ad-hoc)", "Long Term"];
+    }
+
     private static Employee? FindEmployee(IReadOnlyList<Employee> employees, string raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return null;
@@ -1378,7 +2057,8 @@ public sealed class ProjectBulkImportService(
         string Health,
         string? BillingModel,
         string? PaymentTerms,
-        Guid? ProjectManagerId,
+        Employee? ProjectManager,
+        Employee? SeniorProjectManager,
         Guid? TeamLeadId,
         DateOnly? StartDate,
         DateOnly? EndDate,

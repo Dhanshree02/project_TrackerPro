@@ -158,9 +158,10 @@ public class ProjectsController(
     public async Task<IActionResult> BulkWbsSample(
         [FromQuery] string? contractType = null,
         [FromQuery] string? projectType = null,
+        [FromQuery] Guid? projectId = null,
         CancellationToken ct = default)
     {
-        var bytes = await bulkImport.BuildWbsSampleAsync(contractType, projectType, ct);
+        var bytes = await bulkImport.BuildWbsSampleAsync(contractType, projectType, projectId, ct);
         return File(
             bytes,
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -179,7 +180,7 @@ public class ProjectsController(
     {
         BulkExcelHelper.ValidateExcelFile(request?.File);
         await using var stream = request!.File.OpenReadStream();
-        var result = await bulkImport.ValidateWbsRowsAsync(stream, contractType, projectType, ct);
+        var result = await bulkImport.ValidateWbsRowsAsync(stream, contractType, projectType, null, ct);
         return Ok(ApiResponse<WbsBulkValidationResult>.Ok(result));
     }
 

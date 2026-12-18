@@ -30,7 +30,8 @@ public sealed record CascadingDropdown(
     IReadOnlyList<(string ParentValue, IReadOnlyList<string> ChildValues)> Groups,
     string ErrorTitle,
     string ErrorMessage,
-    string InputMessage);
+    string InputMessage,
+    bool AllowCustomValue = false);
 
 public static class BulkExcelHelper
 {
@@ -58,7 +59,8 @@ public static class BulkExcelHelper
         IReadOnlyList<(string ColumnHeader, string LookupHeader, IReadOnlyList<string> Values)> dropdowns,
         IReadOnlyList<(string Field, string Required, string Rule)> instructions,
         IReadOnlyList<CascadingDropdown>? cascadingDropdowns = null,
-        ISet<string>? textColumnHeaders = null)
+        ISet<string>? textColumnHeaders = null,
+        Action<IXLWorksheet, IXLWorksheet, int>? configureWorkbook = null)
     {
         using var workbook = new XLWorkbook();
         var sheet = workbook.Worksheets.Add(sheetName);
@@ -221,10 +223,10 @@ public static class BulkExcelHelper
                 validation.List($"=INDIRECT({helperLetter}2)", true);
                 validation.IgnoreBlanks = true;
                 validation.InCellDropdown = true;
-                validation.ErrorStyle = XLErrorStyle.Stop;
+                validation.ErrorStyle = cascade.AllowCustomValue ? XLErrorStyle.Warning : XLErrorStyle.Stop;
                 validation.ErrorTitle = cascade.ErrorTitle;
                 validation.ErrorMessage = cascade.ErrorMessage;
-                validation.ShowErrorMessage = true;
+                validation.ShowErrorMessage = !cascade.AllowCustomValue;
                 validation.ShowInputMessage = true;
                 validation.InputTitle = cascade.ChildColumnHeader;
                 validation.InputMessage = cascade.InputMessage;
@@ -233,7 +235,9 @@ public static class BulkExcelHelper
             }
         }
 
-        if (lookupCol == 1)
+        configureWorkbook?.Invoke(sheet, lookups, lookupCol);
+
+        if (lookupCol == 1 && configureWorkbook is null)
         {
             workbook.Worksheets.Delete("Lookups");
         }
@@ -260,6 +264,8 @@ public static class BulkExcelHelper
             guide.Column(2).Width = 18;
             guide.Column(3).Width = 72;
         }
+
+        workbook.FullCalculationOnLoad = true;
 
         using var ms = new MemoryStream();
         workbook.SaveAs(ms);
@@ -362,6 +368,8 @@ public static class BulkExcelHelper
             }
         }
 
+        workbook.FullCalculationOnLoad = true;
+
         using var ms = new MemoryStream();
         workbook.SaveAs(ms);
         return Convert.ToBase64String(ms.ToArray());
@@ -416,19 +424,56 @@ public static class BulkExcelHelper
     public static string ReadCell(IXLCell cell)
     {
         if (cell.IsEmpty()) return "";
+        if (cell.HasFormula)
+        {
+            var cached = cell.CachedValue;
+            if (!cached.IsBlank)
+            {
+                if (cached.IsDateTime)
+                    return cached.GetDateTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                if (cached.IsNumber)
+                    return FormatNumericOrExcelDate(cell, cached.GetNumber());
+                return cached.ToString(CultureInfo.InvariantCulture).Trim();
+            }
+
+            try
+            {
+                var evaluated = cell.Value;
+                if (evaluated.IsBlank) return "";
+                if (evaluated.IsDateTime)
+                    return evaluated.GetDateTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                if (evaluated.IsNumber)
+                    return FormatNumericOrExcelDate(cell, evaluated.GetNumber());
+                return evaluated.ToString(CultureInfo.InvariantCulture).Trim();
+            }
+            catch
+            {
+                return "";
+            }
+        }
         if (cell.DataType == XLDataType.DateTime)
             return cell.GetDateTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         if (cell.DataType == XLDataType.Number)
-        {
-            if (cell.Style.DateFormat.Format.Contains('y', StringComparison.OrdinalIgnoreCase) &&
-                cell.TryGetValue(out DateTime dt) &&
-                dt.Year > 1900)
-            {
-                return dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-            }
-            return cell.GetDouble().ToString("0.################", CultureInfo.InvariantCulture);
-        }
+            return FormatNumericOrExcelDate(cell, cell.GetDouble());
         return cell.GetString().Trim();
+    }
+
+    private static string FormatNumericOrExcelDate(IXLCell cell, double numericValue)
+    {
+        if (cell.Style.DateFormat.Format.Contains('y', StringComparison.OrdinalIgnoreCase) && numericValue > 366)
+        {
+            try
+            {
+                var dt = DateTime.FromOADate(numericValue);
+                if (dt.Year > 1900)
+                    return dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            }
+            catch
+            {
+                // Fall back to numeric formatting below
+            }
+        }
+        return numericValue.ToString("0.################", CultureInfo.InvariantCulture);
     }
 
     public static string NormalizeHeader(string raw)

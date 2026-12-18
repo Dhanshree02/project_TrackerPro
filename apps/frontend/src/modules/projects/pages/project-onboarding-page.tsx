@@ -609,8 +609,8 @@ export function ProjectOnboardingPage() {
   const subVentureDisplayId = selectedSubVentureRecord?.subVentureCode || "—";
   const wbsId = selectedSubVentureRecord?.subVentureCode
     ? (nextCodeData?.financialYear
-        ? composeWbsId(nextCodeData.financialYear, selectedSubVentureRecord.subVentureCode, projectId)
-        : buildWbsId(selectedClient?.id ?? "", projectId, selectedSubVentureRecord.subVentureCode))
+      ? composeWbsId(nextCodeData.financialYear, selectedSubVentureRecord.subVentureCode, projectId)
+      : buildWbsId(selectedClient?.id ?? "", projectId, selectedSubVentureRecord.subVentureCode))
     : "—";
 
   // ── Contract Types & Services from Database ──
@@ -727,7 +727,7 @@ export function ProjectOnboardingPage() {
           if (
             contractType &&
             isResourceContract(contractType) !==
-              (group.code.toUpperCase() === "RESOURCE" || group.name.toLowerCase().includes("resource"))
+            (group.code.toUpperCase() === "RESOURCE" || group.name.toLowerCase().includes("resource"))
           ) {
             continue;
           }
@@ -2272,8 +2272,8 @@ export function ProjectOnboardingPage() {
     const paymentTermsValue =
       billingModel === "Custom"
         ? customPayments
-            .map((p, i) => `${p.pct}% ${p.label || `Payment ${i + 1}`}`)
-            .join(" + ")
+          .map((p, i) => `${p.pct}% ${p.label || `Payment ${i + 1}`}`)
+          .join(" + ")
         : paymentTerms;
 
     return {
@@ -2764,32 +2764,32 @@ export function ProjectOnboardingPage() {
                       </span>
                     )}
                     {!renewalFieldsLocked && (
-                    <button
-                      type="button"
-                      aria-label="Open customer list"
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        setClientDropOpen((open) => !open);
-                      }}
-                      style={{
-                        position: "absolute",
-                        right: 4,
-                        top: "50%",
-                        transform: "translateY(-50%)",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        width: 24,
-                        height: 24,
-                        border: "none",
-                        background: "transparent",
-                        color: "var(--wbs-text)",
-                        cursor: "pointer",
-                        padding: 0,
-                      }}
-                    >
-                      <ChevronDown size={18} strokeWidth={2.5} style={{ pointerEvents: "none" }} />
-                    </button>
+                      <button
+                        type="button"
+                        aria-label="Open customer list"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          setClientDropOpen((open) => !open);
+                        }}
+                        style={{
+                          position: "absolute",
+                          right: 4,
+                          top: "50%",
+                          transform: "translateY(-50%)",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          width: 24,
+                          height: 24,
+                          border: "none",
+                          background: "transparent",
+                          color: "var(--wbs-text)",
+                          cursor: "pointer",
+                          padding: 0,
+                        }}
+                      >
+                        <ChevronDown size={18} strokeWidth={2.5} style={{ pointerEvents: "none" }} />
+                      </button>
                     )}
                     {clientDropOpen && !renewalFieldsLocked && (
                       <div
@@ -2945,34 +2945,34 @@ export function ProjectOnboardingPage() {
                       </span>
                     )}
                     {!renewalFieldsLocked && (
-                    <button
-                      type="button"
-                      aria-label="Open sub-venture list"
-                      disabled={!selectedClientId}
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        if (!selectedClientId) return;
-                        setSvDropOpen((open) => !open);
-                      }}
-                      style={{
-                        position: "absolute",
-                        right: 4,
-                        top: "50%",
-                        transform: "translateY(-50%)",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        width: 24,
-                        height: 24,
-                        border: "none",
-                        background: "transparent",
-                        color: "var(--wbs-text)",
-                        cursor: selectedClientId ? "pointer" : "default",
-                        padding: 0,
-                      }}
-                    >
-                      <ChevronDown size={18} strokeWidth={2.5} style={{ pointerEvents: "none" }} />
-                    </button>
+                      <button
+                        type="button"
+                        aria-label="Open sub-venture list"
+                        disabled={!selectedClientId}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          if (!selectedClientId) return;
+                          setSvDropOpen((open) => !open);
+                        }}
+                        style={{
+                          position: "absolute",
+                          right: 4,
+                          top: "50%",
+                          transform: "translateY(-50%)",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          width: 24,
+                          height: 24,
+                          border: "none",
+                          background: "transparent",
+                          color: "var(--wbs-text)",
+                          cursor: selectedClientId ? "pointer" : "default",
+                          padding: 0,
+                        }}
+                      >
+                        <ChevronDown size={18} strokeWidth={2.5} style={{ pointerEvents: "none" }} />
+                      </button>
                     )}
                     {svDropOpen && selectedClientId && !renewalFieldsLocked && (
                       <div
@@ -3282,7 +3282,7 @@ export function ProjectOnboardingPage() {
                   const taken = new Set(next.map((r) => r.taskId));
                   for (const item of res.services) {
                     let tId = item.taskId?.trim();
-                    if (!tId) {
+                    if (!tId || taken.has(tId)) {
                       while (taken.has(`WBS-${String(seq).padStart(2, "0")}`)) seq++;
                       tId = `WBS-${String(seq).padStart(2, "0")}`;
                     }
@@ -3843,526 +3843,526 @@ export function ProjectOnboardingPage() {
 
         {/* ── Section B — hidden on New Project. Values still save on the project. ── */}
         <div hidden>
-        <Card title="Section B: Accounts Team Details">
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
-              gap: 16,
-              marginBottom: 16,
-            }}
-          >
-            <FormGroup label="Billing Model" required>
-              <SearchableSelect
-                value={billingModel}
-                disabled={!projectType}
-                disabledHint="Select a Project Type in WBS Information first"
-                onChange={onBillingModelChange}
-                placeholder={!projectType ? "Select Project Type first" : "Select Billing Model"}
-                options={(() => {
-                  const fromDb = screenOptionNames(screenOptions, "BillingModel", projectType);
-                  if (fromDb.length) return fromDb;
-                  return BILLING_MODELS[projectType] || [];
-                })()}
-              />
-            </FormGroup>
-            <FormGroup label={`Payment Terms${billingModel === "Custom" ? " *" : ""}`}>
-              {billingModel === "Custom" ? (
-                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                  {customPayments.map((cp, idx) => {
-                    const ordinals = ["First", "Second", "Third", "Fourth", "Fifth", "Sixth"];
-                    const defaultLabel = `${ordinals[idx] ?? `Payment ${idx + 1}`} Payment`;
-                    return (
-                      <div key={idx} style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                        <input
-                          type="text"
-                          value={cp.label}
-                          placeholder={defaultLabel}
-                          onChange={(e) =>
-                            setCustomPayments((prev) =>
-                              prev.map((p, i) => (i === idx ? { ...p, label: e.target.value } : p)),
-                            )
-                          }
-                          style={{ ...inputStyle(false, !!cp.label), flex: 1, fontSize: 12 }}
-                        />
-                        <div
-                          style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}
-                        >
+          <Card title="Section B: Accounts Team Details">
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
+                gap: 16,
+                marginBottom: 16,
+              }}
+            >
+              <FormGroup label="Billing Model" required>
+                <SearchableSelect
+                  value={billingModel}
+                  disabled={!projectType}
+                  disabledHint="Select a Project Type in WBS Information first"
+                  onChange={onBillingModelChange}
+                  placeholder={!projectType ? "Select Project Type first" : "Select Billing Model"}
+                  options={(() => {
+                    const fromDb = screenOptionNames(screenOptions, "BillingModel", projectType);
+                    if (fromDb.length) return fromDb;
+                    return BILLING_MODELS[projectType] || [];
+                  })()}
+                />
+              </FormGroup>
+              <FormGroup label={`Payment Terms${billingModel === "Custom" ? " *" : ""}`}>
+                {billingModel === "Custom" ? (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    {customPayments.map((cp, idx) => {
+                      const ordinals = ["First", "Second", "Third", "Fourth", "Fifth", "Sixth"];
+                      const defaultLabel = `${ordinals[idx] ?? `Payment ${idx + 1}`} Payment`;
+                      return (
+                        <div key={idx} style={{ display: "flex", alignItems: "center", gap: 8 }}>
                           <input
-                            type="number"
-                            value={cp.pct}
-                            min={0}
-                            max={100}
+                            type="text"
+                            value={cp.label}
+                            placeholder={defaultLabel}
                             onChange={(e) =>
                               setCustomPayments((prev) =>
-                                prev.map((p, i) =>
-                                  i === idx ? { ...p, pct: Number(e.target.value) } : p,
-                                ),
+                                prev.map((p, i) => (i === idx ? { ...p, label: e.target.value } : p)),
                               )
                             }
-                            className="no-spinner"
-                            style={{
-                              ...inputStyle(false, cp.pct !== undefined && cp.pct !== null),
-                              width: 64,
-                              minHeight: 36,
-                              padding: "8px 6px",
-                              fontSize: 13,
-                              textAlign: "right",
-                            }}
+                            style={{ ...inputStyle(false, !!cp.label), flex: 1, fontSize: 12 }}
                           />
-                          <span style={{ fontSize: 13, fontWeight: 600, color: "var(--wbs-text)" }}>%</span>
+                          <div
+                            style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}
+                          >
+                            <input
+                              type="number"
+                              value={cp.pct}
+                              min={0}
+                              max={100}
+                              onChange={(e) =>
+                                setCustomPayments((prev) =>
+                                  prev.map((p, i) =>
+                                    i === idx ? { ...p, pct: Number(e.target.value) } : p,
+                                  ),
+                                )
+                              }
+                              className="no-spinner"
+                              style={{
+                                ...inputStyle(false, cp.pct !== undefined && cp.pct !== null),
+                                width: 64,
+                                minHeight: 36,
+                                padding: "8px 6px",
+                                fontSize: 13,
+                                textAlign: "right",
+                              }}
+                            />
+                            <span style={{ fontSize: 13, fontWeight: 600, color: "var(--wbs-text)" }}>%</span>
+                          </div>
+                          {customPayments.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setCustomPayments((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              style={{
+                                background: "#fee2e2",
+                                border: "1px solid #fca5a5",
+                                color: "#dc2626",
+                                borderRadius: 4,
+                                padding: "4px 8px",
+                                cursor: "pointer",
+                                fontSize: 12,
+                                fontWeight: 700,
+                                flexShrink: 0,
+                              }}
+                              title="Remove payment"
+                            >
+                              ×
+                            </button>
+                          )}
                         </div>
-                        {customPayments.length > 1 && (
+                      );
+                    })}
+                    {/* Running total + add button */}
+                    {(() => {
+                      const total = customPayments.reduce((s, p) => s + (Number(p.pct) || 0), 0);
+                      const isValid = total === 100;
+                      const isFull = total >= 100;
+                      return (
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            marginTop: 4,
+                          }}
+                        >
                           <button
                             type="button"
-                            onClick={() =>
-                              setCustomPayments((prev) => prev.filter((_, i) => i !== idx))
-                            }
+                            disabled={isFull}
+                            onClick={() => {
+                              const ordinals = [
+                                "First",
+                                "Second",
+                                "Third",
+                                "Fourth",
+                                "Fifth",
+                                "Sixth",
+                              ];
+                              const nextIdx = customPayments.length;
+                              const label = `${ordinals[nextIdx] ?? `Payment ${nextIdx + 1}`} Payment`;
+                              setCustomPayments((prev) => [...prev, { label, pct: 0 }]);
+                            }}
                             style={{
-                              background: "#fee2e2",
-                              border: "1px solid #fca5a5",
-                              color: "#dc2626",
+                              background: isFull ? "var(--wbs-locked)" : "var(--wbs-hover)",
+                              border: isFull ? "1px solid var(--wbs-line)" : "1px solid var(--wbs-chip-line)",
+                              color: isFull ? "var(--wbs-placeholder)" : "#1d4ed8",
                               borderRadius: 4,
-                              padding: "4px 8px",
-                              cursor: "pointer",
+                              padding: "5px 12px",
+                              cursor: isFull ? "not-allowed" : "pointer",
+                              fontSize: 12,
+                              fontWeight: 600,
+                              opacity: isFull ? 0.6 : 1,
+                            }}
+                          >
+                            + Add Payment
+                          </button>
+                          <span
+                            style={{
                               fontSize: 12,
                               fontWeight: 700,
-                              flexShrink: 0,
+                              color: isValid ? "#16a34a" : "#dc2626",
                             }}
-                            title="Remove payment"
                           >
-                            ×
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
-                  {/* Running total + add button */}
-                  {(() => {
-                    const total = customPayments.reduce((s, p) => s + (Number(p.pct) || 0), 0);
-                    const isValid = total === 100;
-                    const isFull = total >= 100;
-                    return (
-                      <div
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          marginTop: 4,
-                        }}
-                      >
-                        <button
-                          type="button"
-                          disabled={isFull}
-                          onClick={() => {
-                            const ordinals = [
-                              "First",
-                              "Second",
-                              "Third",
-                              "Fourth",
-                              "Fifth",
-                              "Sixth",
-                            ];
-                            const nextIdx = customPayments.length;
-                            const label = `${ordinals[nextIdx] ?? `Payment ${nextIdx + 1}`} Payment`;
-                            setCustomPayments((prev) => [...prev, { label, pct: 0 }]);
-                          }}
-                          style={{
-                            background: isFull ? "var(--wbs-locked)" : "var(--wbs-hover)",
-                            border: isFull ? "1px solid var(--wbs-line)" : "1px solid var(--wbs-chip-line)",
-                            color: isFull ? "var(--wbs-placeholder)" : "#1d4ed8",
-                            borderRadius: 4,
-                            padding: "5px 12px",
-                            cursor: isFull ? "not-allowed" : "pointer",
-                            fontSize: 12,
-                            fontWeight: 600,
-                            opacity: isFull ? 0.6 : 1,
-                          }}
-                        >
-                          + Add Payment
-                        </button>
-                        <span
-                          style={{
-                            fontSize: 12,
-                            fontWeight: 700,
-                            color: isValid ? "#16a34a" : "#dc2626",
-                          }}
-                        >
-                          Total: {total}%{" "}
-                          {isValid
-                            ? "✓"
-                            : `— needs ${100 - total > 0 ? "+" : ""}${100 - total}% more`}
-                        </span>
-                      </div>
-                    );
-                  })()}
-                </div>
-              ) : (
-                <input
-                  type="text"
-                  value={paymentTerms}
-                  onChange={(e) => setPaymentTerms(e.target.value)}
-                  placeholder={billingModel ? (paymentTermsFor(billingModel).join(", ") || "Optional payment terms") : "—"}
-                  style={inputStyle(false, !!paymentTerms)}
-                />
-              )}
-            </FormGroup>
-          </div>
-
-          {/* Currency & PO Status */}
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
-              gap: 16,
-              marginBottom: 16,
-            }}
-          >
-            <FormGroup label="Currency">
-              <input
-                type="text"
-                value={currencyDisplay("INR")}
-                readOnly
-                style={inputStyle(true)}
-              />
-            </FormGroup>
-
-            <FormGroup label="PO Status" required>
-              <SearchableSelect
-                value={poStatus}
-                onChange={(val) => {
-                  setPoStatus(val);
-                  if (val !== "PO Received") setPoFile(null);
-                }}
-                placeholder="Select PO Status"
-                options={["PO Received", "PO Pending", "PO Not Required"]}
-              />
-            </FormGroup>
-          </div>
-
-          {/* Invoice Scheduling Section */}
-          {billingModel && invoiceRows.length > 0 && (
-            <div style={{ marginTop: 24, marginBottom: 24 }}>
-              <label
-                style={{
-                  fontWeight: 600,
-                  fontSize: 14,
-                  display: "block",
-                  marginBottom: 10,
-                  color: "var(--wbs-heading)",
-                }}
-              >
-                Invoice Scheduling
-              </label>
-              <div
-                style={{
-                  overflowX: "auto",
-                  maxHeight: "400px",
-                  border: "1px solid var(--wbs-line)",
-                  borderRadius: 8,
-                  boxShadow: "0 1px 3px rgba(0,0,0,0.02)",
-                }}
-              >
-                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
-                  <thead style={{ background: "var(--wbs-page)", position: "sticky", top: 0, zIndex: 10 }}>
-                    {(() => {
-                      const thStyleOverride: React.CSSProperties = {
-                        padding: "12px 10px",
-                        fontWeight: 600,
-                        color: "var(--wbs-muted)",
-                        borderBottom: "2px solid var(--wbs-line)",
-                        textAlign: "center",
-                        verticalAlign: "middle",
-                        fontSize: 11,
-                        textTransform: "uppercase",
-                        letterSpacing: "0.05em",
-                      };
-                      return (
-                        <tr>
-                          <th style={{ ...thStyleOverride, minWidth: 160 }}>Service Name</th>
-                          <th style={{ ...thStyleOverride, minWidth: 140 }}>Milestone / Period</th>
-                          <th style={{ ...thStyleOverride, minWidth: 130 }}>
-                            Invoice Target Date <span style={{ color: "#ef4444" }}>*</span>
-                          </th>
-                          <th style={{ ...thStyleOverride, minWidth: 100 }}>Unit Price</th>
-                          <th style={{ ...thStyleOverride, minWidth: 60 }}>Qty</th>
-                          <th style={{ ...thStyleOverride, minWidth: 80 }}>Currency</th>
-                          <th style={{ ...thStyleOverride, minWidth: 120 }}>Invoice Amount</th>
-                          <th style={{ ...thStyleOverride, minWidth: 120 }}>Invoice Status</th>
-                          <th style={{ ...thStyleOverride, minWidth: 130 }}>Invoice Number</th>
-                          <th style={{ ...thStyleOverride, minWidth: 120 }}>Payment Status</th>
-                          <th style={{ ...thStyleOverride, minWidth: 130 }}>
-                            Date of Payment Received
-                          </th>
-                        </tr>
+                            Total: {total}%{" "}
+                            {isValid
+                              ? "✓"
+                              : `— needs ${100 - total > 0 ? "+" : ""}${100 - total}% more`}
+                          </span>
+                        </div>
                       );
                     })()}
-                  </thead>
-                  <tbody>
-                    {(() => {
-                      const serviceGroupColors = [
-                        "var(--wbs-row-1)",
-                        "var(--wbs-row-2)",
-                        "var(--wbs-row-3)",
-                        "var(--wbs-row-4)",
-                        "var(--wbs-row-5)",
-                      ];
-
-                      const getHoverColor = (color: string) => {
-                        switch (color) {
-                          case "var(--wbs-row-1)":
-                            return "var(--wbs-row-1-hover)";
-                          case "var(--wbs-row-2)":
-                            return "var(--wbs-row-2-hover)";
-                          case "var(--wbs-row-3)":
-                            return "var(--wbs-row-3-hover)";
-                          case "var(--wbs-row-4)":
-                            return "var(--wbs-row-4-hover)";
-                          case "var(--wbs-row-5)":
-                            return "var(--wbs-row-5-hover)";
-                          default:
-                            return "var(--wbs-page)";
-                        }
-                      };
-
-                      const uniqueServiceIds = Array.from(
-                        new Set(invoiceRows.map((r) => r.serviceId)),
-                      );
-                      const serviceColorMap: Record<string, string> = {};
-                      uniqueServiceIds.forEach((id, idx) => {
-                        serviceColorMap[id] = serviceGroupColors[idx % serviceGroupColors.length];
-                      });
-
-                      const tdStyleOverride: React.CSSProperties = {
-                        padding: "10px 8px",
-                        borderBottom: "1px solid var(--wbs-line)",
-                        verticalAlign: "middle",
-                        textAlign: "center",
-                        fontSize: 12,
-                      };
-
-                      const invField = (hasValue: boolean): React.CSSProperties => ({
-                        ...tblInputStyle(hasValue),
-                        textAlign: "center",
-                        textAlignLast: "center",
-                        margin: "0 auto",
-                      });
-
-                      return invoiceRows.map((inv) => {
-                        const isHovered = hoveredInvoiceRowId === inv.rowId;
-                        const baseBg = serviceColorMap[inv.serviceId] || "var(--wbs-card)";
-                        const bg = isHovered ? getHoverColor(baseBg) : baseBg;
-
-                        const rowStyle: React.CSSProperties = {
-                          backgroundColor: bg,
-                          transition: "background-color 0.15s ease",
-                        };
-
-                        return (
-                          <tr
-                            key={inv.rowId}
-                            style={rowStyle}
-                            onMouseEnter={() => setHoveredInvoiceRowId(inv.rowId)}
-                            onMouseLeave={() => setHoveredInvoiceRowId(null)}
-                          >
-                            {/* Service Name */}
-                            <td style={{ ...tdStyleOverride, fontWeight: 500, color: "var(--wbs-text)" }}>
-                              {inv.serviceName}
-                            </td>
-
-                            {/* Milestone / Period */}
-                            <td style={tdStyleOverride}>
-                              <span
-                                style={{
-                                  display: "inline-flex",
-                                  alignItems: "center",
-                                  background: "var(--wbs-veil)",
-                                  border: "1px solid var(--wbs-line)",
-                                  color: "var(--wbs-text)",
-                                  padding: "2px 8px",
-                                  borderRadius: 12,
-                                  fontSize: 10,
-                                  fontWeight: 600,
-                                }}
-                              >
-                                {inv.milestone}
-                              </span>
-                            </td>
-
-                            {/* Invoice Target Date */}
-                            <td style={tdStyleOverride}>
-                              <input
-                                type="date"
-                                value={inv.targetDate}
-                                onChange={(e) =>
-                                  updateInvoiceRowField(inv.rowId, "targetDate", e.target.value)
-                                }
-                                style={{
-                                  ...invField(!!inv.targetDate),
-                                  ...(!inv.targetDate ? { border: "1.5px solid #ef4444" } : {}),
-                                }}
-                              />
-                            </td>
-
-                            {/* Unit Price */}
-                            <td style={{ ...tdStyleOverride, fontWeight: 500 }}>
-                              {CURRENCY_SYMBOLS[inv.currency] || ""}
-                              {inv.unitPrice.toLocaleString()}
-                            </td>
-
-                            {/* Qty */}
-                            <td style={tdStyleOverride}>{inv.qty}</td>
-
-                            {/* Currency */}
-                            <td style={{ ...tdStyleOverride, fontWeight: 500 }}>
-                              {currencyDisplay(inv.currency)}
-                            </td>
-
-                            {/* Invoice Amount */}
-                            <td style={{ ...tdStyleOverride, fontWeight: 600, color: "var(--wbs-heading)" }}>
-                              {CURRENCY_SYMBOLS[inv.currency] || ""}
-                              {inv.amount.toLocaleString()}
-                            </td>
-
-                            {/* Invoice Status */}
-                            <td style={tdStyleOverride}>
-                              <SearchableSelect
-                                value={inv.invoiceStatus}
-                                onChange={(value) => updateInvoiceRowField(inv.rowId, "invoiceStatus", value)}
-                                placeholder="Not Raised"
-                                options={["Not Raised", "Raised"]}
-                                clearable={false}
-                              />
-                            </td>
-
-                            {/* Invoice Number */}
-                            <td style={tdStyleOverride}>
-                              <input
-                                type="text"
-                                value={inv.invoiceNumber}
-                                disabled={inv.invoiceStatus !== "Raised"}
-                                placeholder={inv.invoiceStatus === "Raised" ? "Enter invoice # *" : "—"}
-                                onChange={(e) =>
-                                  updateInvoiceRowField(inv.rowId, "invoiceNumber", e.target.value)
-                                }
-                                style={{
-                                  ...invField(!!inv.invoiceNumber.trim()),
-                                  fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-                                  fontSize: 11,
-                                  ...(inv.invoiceStatus !== "Raised"
-                                    ? { backgroundColor: "var(--wbs-locked)", cursor: "not-allowed", color: "var(--wbs-placeholder)" }
-                                    : !inv.invoiceNumber.trim()
-                                      ? { borderColor: "#ef4444", backgroundColor: "#fef2f2" }
-                                      : {}),
-                                }}
-                              />
-                            </td>
-
-                            {/* Payment Status */}
-                            <td style={tdStyleOverride}>
-                              <SearchableSelect
-                                value={inv.paymentStatus}
-                                disabled={inv.invoiceStatus !== "Raised"}
-                                onChange={(value) => updateInvoiceRowField(inv.rowId, "paymentStatus", value)}
-                                placeholder="Not Received"
-                                options={["Not Received", "Received"]}
-                                clearable={false}
-                              />
-                            </td>
-
-                            {/* Date of Payment Received */}
-                            <td style={tdStyleOverride}>
-                              <input
-                                type="date"
-                                value={inv.paymentDate}
-                                disabled={inv.paymentStatus !== "Received"}
-                                readOnly={inv.paymentStatus !== "Received"}
-                                onChange={(e) =>
-                                  updateInvoiceRowField(inv.rowId, "paymentDate", e.target.value)
-                                }
-                                style={{
-                                  ...invField(!!inv.paymentDate),
-                                  ...(inv.paymentStatus === "Received" && !inv.paymentDate
-                                    ? { border: "1.5px solid #ef4444" }
-                                    : inv.paymentStatus !== "Received"
-                                      ? { backgroundColor: "var(--wbs-locked)", cursor: "not-allowed" }
-                                      : {}),
-                                }}
-                              />
-                            </td>
-                          </tr>
-                        );
-                      });
-                    })()}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-
-          {/* PO Details (conditional) */}
-          {poStatus === "PO Received" && (
-            <div style={{ marginBottom: 16 }}>
-              <FormGroup label="Attach PO Document" required>
-                <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                  <label
-                    style={{
-                      ...btnStyle("secondary"),
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 6,
-                      cursor: "pointer",
-                      ...(!poFile ? { border: "1.5px solid #ef4444" } : {}),
-                    }}
-                  >
-                    📎 Choose File
-                    <input
-                      type="file"
-                      accept=".pdf,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg"
-                      onChange={(e) => setPoFile(e.target.files?.[0] ?? null)}
-                      style={{ display: "none" }}
-                    />
-                  </label>
-                  <span style={{ fontSize: 12, color: poFile ? "var(--wbs-text)" : "var(--wbs-muted)" }}>
-                    {poFile ? poFile.name : "No file selected"}
-                  </span>
-                  {poFile && (
-                    <button
-                      onClick={() => setPoFile(null)}
-                      style={{
-                        background: "none",
-                        border: "none",
-                        color: "#ef4444",
-                        cursor: "pointer",
-                        fontSize: 12,
-                        fontWeight: 600,
-                      }}
-                    >
-                      ✕ Remove
-                    </button>
-                  )}
-                </div>
+                  </div>
+                ) : (
+                  <input
+                    type="text"
+                    value={paymentTerms}
+                    onChange={(e) => setPaymentTerms(e.target.value)}
+                    placeholder={billingModel ? (paymentTermsFor(billingModel).join(", ") || "Optional payment terms") : "—"}
+                    style={inputStyle(false, !!paymentTerms)}
+                  />
+                )}
               </FormGroup>
             </div>
-          )}
 
-          {/* Comments B */}
-          <div style={{ marginTop: 20, paddingTop: 16, borderTop: "1px solid var(--wbs-line)" }}>
-            <label style={{ fontWeight: 600, fontSize: 14, display: "block", marginBottom: 12 }}>
-              Comments / Notes
-            </label>
-            <textarea
-              value={sectionBComments}
-              onChange={(e) => setSectionBComments(e.target.value)}
-              placeholder="Add approval remarks, billing notes, or payment instructions..."
+            {/* Currency & PO Status */}
+            <div
               style={{
-                ...inputStyle(false, !!sectionBComments),
-                minHeight: 80,
-                resize: "vertical",
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
+                gap: 16,
+                marginBottom: 16,
               }}
-            />
-          </div>
-        </Card>
+            >
+              <FormGroup label="Currency">
+                <input
+                  type="text"
+                  value={currencyDisplay("INR")}
+                  readOnly
+                  style={inputStyle(true)}
+                />
+              </FormGroup>
+
+              <FormGroup label="PO Status" required>
+                <SearchableSelect
+                  value={poStatus}
+                  onChange={(val) => {
+                    setPoStatus(val);
+                    if (val !== "PO Received") setPoFile(null);
+                  }}
+                  placeholder="Select PO Status"
+                  options={["PO Received", "PO Pending", "PO Not Required"]}
+                />
+              </FormGroup>
+            </div>
+
+            {/* Invoice Scheduling Section */}
+            {billingModel && invoiceRows.length > 0 && (
+              <div style={{ marginTop: 24, marginBottom: 24 }}>
+                <label
+                  style={{
+                    fontWeight: 600,
+                    fontSize: 14,
+                    display: "block",
+                    marginBottom: 10,
+                    color: "var(--wbs-heading)",
+                  }}
+                >
+                  Invoice Scheduling
+                </label>
+                <div
+                  style={{
+                    overflowX: "auto",
+                    maxHeight: "400px",
+                    border: "1px solid var(--wbs-line)",
+                    borderRadius: 8,
+                    boxShadow: "0 1px 3px rgba(0,0,0,0.02)",
+                  }}
+                >
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+                    <thead style={{ background: "var(--wbs-page)", position: "sticky", top: 0, zIndex: 10 }}>
+                      {(() => {
+                        const thStyleOverride: React.CSSProperties = {
+                          padding: "12px 10px",
+                          fontWeight: 600,
+                          color: "var(--wbs-muted)",
+                          borderBottom: "2px solid var(--wbs-line)",
+                          textAlign: "center",
+                          verticalAlign: "middle",
+                          fontSize: 11,
+                          textTransform: "uppercase",
+                          letterSpacing: "0.05em",
+                        };
+                        return (
+                          <tr>
+                            <th style={{ ...thStyleOverride, minWidth: 160 }}>Service Name</th>
+                            <th style={{ ...thStyleOverride, minWidth: 140 }}>Milestone / Period</th>
+                            <th style={{ ...thStyleOverride, minWidth: 130 }}>
+                              Invoice Target Date <span style={{ color: "#ef4444" }}>*</span>
+                            </th>
+                            <th style={{ ...thStyleOverride, minWidth: 100 }}>Unit Price</th>
+                            <th style={{ ...thStyleOverride, minWidth: 60 }}>Qty</th>
+                            <th style={{ ...thStyleOverride, minWidth: 80 }}>Currency</th>
+                            <th style={{ ...thStyleOverride, minWidth: 120 }}>Invoice Amount</th>
+                            <th style={{ ...thStyleOverride, minWidth: 120 }}>Invoice Status</th>
+                            <th style={{ ...thStyleOverride, minWidth: 130 }}>Invoice Number</th>
+                            <th style={{ ...thStyleOverride, minWidth: 120 }}>Payment Status</th>
+                            <th style={{ ...thStyleOverride, minWidth: 130 }}>
+                              Date of Payment Received
+                            </th>
+                          </tr>
+                        );
+                      })()}
+                    </thead>
+                    <tbody>
+                      {(() => {
+                        const serviceGroupColors = [
+                          "var(--wbs-row-1)",
+                          "var(--wbs-row-2)",
+                          "var(--wbs-row-3)",
+                          "var(--wbs-row-4)",
+                          "var(--wbs-row-5)",
+                        ];
+
+                        const getHoverColor = (color: string) => {
+                          switch (color) {
+                            case "var(--wbs-row-1)":
+                              return "var(--wbs-row-1-hover)";
+                            case "var(--wbs-row-2)":
+                              return "var(--wbs-row-2-hover)";
+                            case "var(--wbs-row-3)":
+                              return "var(--wbs-row-3-hover)";
+                            case "var(--wbs-row-4)":
+                              return "var(--wbs-row-4-hover)";
+                            case "var(--wbs-row-5)":
+                              return "var(--wbs-row-5-hover)";
+                            default:
+                              return "var(--wbs-page)";
+                          }
+                        };
+
+                        const uniqueServiceIds = Array.from(
+                          new Set(invoiceRows.map((r) => r.serviceId)),
+                        );
+                        const serviceColorMap: Record<string, string> = {};
+                        uniqueServiceIds.forEach((id, idx) => {
+                          serviceColorMap[id] = serviceGroupColors[idx % serviceGroupColors.length];
+                        });
+
+                        const tdStyleOverride: React.CSSProperties = {
+                          padding: "10px 8px",
+                          borderBottom: "1px solid var(--wbs-line)",
+                          verticalAlign: "middle",
+                          textAlign: "center",
+                          fontSize: 12,
+                        };
+
+                        const invField = (hasValue: boolean): React.CSSProperties => ({
+                          ...tblInputStyle(hasValue),
+                          textAlign: "center",
+                          textAlignLast: "center",
+                          margin: "0 auto",
+                        });
+
+                        return invoiceRows.map((inv) => {
+                          const isHovered = hoveredInvoiceRowId === inv.rowId;
+                          const baseBg = serviceColorMap[inv.serviceId] || "var(--wbs-card)";
+                          const bg = isHovered ? getHoverColor(baseBg) : baseBg;
+
+                          const rowStyle: React.CSSProperties = {
+                            backgroundColor: bg,
+                            transition: "background-color 0.15s ease",
+                          };
+
+                          return (
+                            <tr
+                              key={inv.rowId}
+                              style={rowStyle}
+                              onMouseEnter={() => setHoveredInvoiceRowId(inv.rowId)}
+                              onMouseLeave={() => setHoveredInvoiceRowId(null)}
+                            >
+                              {/* Service Name */}
+                              <td style={{ ...tdStyleOverride, fontWeight: 500, color: "var(--wbs-text)" }}>
+                                {inv.serviceName}
+                              </td>
+
+                              {/* Milestone / Period */}
+                              <td style={tdStyleOverride}>
+                                <span
+                                  style={{
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    background: "var(--wbs-veil)",
+                                    border: "1px solid var(--wbs-line)",
+                                    color: "var(--wbs-text)",
+                                    padding: "2px 8px",
+                                    borderRadius: 12,
+                                    fontSize: 10,
+                                    fontWeight: 600,
+                                  }}
+                                >
+                                  {inv.milestone}
+                                </span>
+                              </td>
+
+                              {/* Invoice Target Date */}
+                              <td style={tdStyleOverride}>
+                                <input
+                                  type="date"
+                                  value={inv.targetDate}
+                                  onChange={(e) =>
+                                    updateInvoiceRowField(inv.rowId, "targetDate", e.target.value)
+                                  }
+                                  style={{
+                                    ...invField(!!inv.targetDate),
+                                    ...(!inv.targetDate ? { border: "1.5px solid #ef4444" } : {}),
+                                  }}
+                                />
+                              </td>
+
+                              {/* Unit Price */}
+                              <td style={{ ...tdStyleOverride, fontWeight: 500 }}>
+                                {CURRENCY_SYMBOLS[inv.currency] || ""}
+                                {inv.unitPrice.toLocaleString()}
+                              </td>
+
+                              {/* Qty */}
+                              <td style={tdStyleOverride}>{inv.qty}</td>
+
+                              {/* Currency */}
+                              <td style={{ ...tdStyleOverride, fontWeight: 500 }}>
+                                {currencyDisplay(inv.currency)}
+                              </td>
+
+                              {/* Invoice Amount */}
+                              <td style={{ ...tdStyleOverride, fontWeight: 600, color: "var(--wbs-heading)" }}>
+                                {CURRENCY_SYMBOLS[inv.currency] || ""}
+                                {inv.amount.toLocaleString()}
+                              </td>
+
+                              {/* Invoice Status */}
+                              <td style={tdStyleOverride}>
+                                <SearchableSelect
+                                  value={inv.invoiceStatus}
+                                  onChange={(value) => updateInvoiceRowField(inv.rowId, "invoiceStatus", value)}
+                                  placeholder="Not Raised"
+                                  options={["Not Raised", "Raised"]}
+                                  clearable={false}
+                                />
+                              </td>
+
+                              {/* Invoice Number */}
+                              <td style={tdStyleOverride}>
+                                <input
+                                  type="text"
+                                  value={inv.invoiceNumber}
+                                  disabled={inv.invoiceStatus !== "Raised"}
+                                  placeholder={inv.invoiceStatus === "Raised" ? "Enter invoice # *" : "—"}
+                                  onChange={(e) =>
+                                    updateInvoiceRowField(inv.rowId, "invoiceNumber", e.target.value)
+                                  }
+                                  style={{
+                                    ...invField(!!inv.invoiceNumber.trim()),
+                                    fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                                    fontSize: 11,
+                                    ...(inv.invoiceStatus !== "Raised"
+                                      ? { backgroundColor: "var(--wbs-locked)", cursor: "not-allowed", color: "var(--wbs-placeholder)" }
+                                      : !inv.invoiceNumber.trim()
+                                        ? { borderColor: "#ef4444", backgroundColor: "#fef2f2" }
+                                        : {}),
+                                  }}
+                                />
+                              </td>
+
+                              {/* Payment Status */}
+                              <td style={tdStyleOverride}>
+                                <SearchableSelect
+                                  value={inv.paymentStatus}
+                                  disabled={inv.invoiceStatus !== "Raised"}
+                                  onChange={(value) => updateInvoiceRowField(inv.rowId, "paymentStatus", value)}
+                                  placeholder="Not Received"
+                                  options={["Not Received", "Received"]}
+                                  clearable={false}
+                                />
+                              </td>
+
+                              {/* Date of Payment Received */}
+                              <td style={tdStyleOverride}>
+                                <input
+                                  type="date"
+                                  value={inv.paymentDate}
+                                  disabled={inv.paymentStatus !== "Received"}
+                                  readOnly={inv.paymentStatus !== "Received"}
+                                  onChange={(e) =>
+                                    updateInvoiceRowField(inv.rowId, "paymentDate", e.target.value)
+                                  }
+                                  style={{
+                                    ...invField(!!inv.paymentDate),
+                                    ...(inv.paymentStatus === "Received" && !inv.paymentDate
+                                      ? { border: "1.5px solid #ef4444" }
+                                      : inv.paymentStatus !== "Received"
+                                        ? { backgroundColor: "var(--wbs-locked)", cursor: "not-allowed" }
+                                        : {}),
+                                  }}
+                                />
+                              </td>
+                            </tr>
+                          );
+                        });
+                      })()}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {/* PO Details (conditional) */}
+            {poStatus === "PO Received" && (
+              <div style={{ marginBottom: 16 }}>
+                <FormGroup label="Attach PO Document" required>
+                  <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                    <label
+                      style={{
+                        ...btnStyle("secondary"),
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 6,
+                        cursor: "pointer",
+                        ...(!poFile ? { border: "1.5px solid #ef4444" } : {}),
+                      }}
+                    >
+                      📎 Choose File
+                      <input
+                        type="file"
+                        accept=".pdf,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg"
+                        onChange={(e) => setPoFile(e.target.files?.[0] ?? null)}
+                        style={{ display: "none" }}
+                      />
+                    </label>
+                    <span style={{ fontSize: 12, color: poFile ? "var(--wbs-text)" : "var(--wbs-muted)" }}>
+                      {poFile ? poFile.name : "No file selected"}
+                    </span>
+                    {poFile && (
+                      <button
+                        onClick={() => setPoFile(null)}
+                        style={{
+                          background: "none",
+                          border: "none",
+                          color: "#ef4444",
+                          cursor: "pointer",
+                          fontSize: 12,
+                          fontWeight: 600,
+                        }}
+                      >
+                        ✕ Remove
+                      </button>
+                    )}
+                  </div>
+                </FormGroup>
+              </div>
+            )}
+
+            {/* Comments B */}
+            <div style={{ marginTop: 20, paddingTop: 16, borderTop: "1px solid var(--wbs-line)" }}>
+              <label style={{ fontWeight: 600, fontSize: 14, display: "block", marginBottom: 12 }}>
+                Comments / Notes
+              </label>
+              <textarea
+                value={sectionBComments}
+                onChange={(e) => setSectionBComments(e.target.value)}
+                placeholder="Add approval remarks, billing notes, or payment instructions..."
+                style={{
+                  ...inputStyle(false, !!sectionBComments),
+                  minHeight: 80,
+                  resize: "vertical",
+                }}
+              />
+            </div>
+          </Card>
         </div>
 
         {/* ── Workflow & Approval ── */}
@@ -5117,102 +5117,102 @@ function ResourceLevelCell({
   const plusDisabled = assigned >= qty;
   const popover = open
     ? createPortal(
-        <div
-          ref={popRef}
-          style={{
-            position: "fixed",
-            top: pos.top,
-            left: pos.left,
-            width: 280,
-            background: "var(--wbs-card)",
-            border: "1px solid var(--wbs-line)",
-            borderRadius: 8,
-            boxShadow: "0 8px 24px rgba(0,0,0,0.14)",
-            zIndex: 1400,
-            padding: 12,
-            fontFamily: "inherit",
-          }}
-        >
-          <div style={{ fontSize: 12, fontWeight: 700, color: "var(--wbs-heading)", marginBottom: 10 }}>
-            Resource Level Distribution
-          </div>
-          {RESOURCE_LEVELS.map((level) => (
-            <div
-              key={level}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                marginBottom: 8,
-                gap: 8,
-              }}
-            >
-              <span style={{ fontSize: 13, fontWeight: 600, color: "var(--wbs-text)", width: 64 }}>{level}</span>
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <button
-                  type="button"
-                  disabled={draft[level] <= 0}
-                  onClick={() => bump(level, -1)}
-                  style={stepperBtnStyle(draft[level] <= 0)}
-                  aria-label={`Decrease ${level}`}
-                >
-                  −
-                </button>
-                <span
-                  style={{
-                    minWidth: 22,
-                    textAlign: "center",
-                    fontSize: 13,
-                    fontWeight: 700,
-                    color: "var(--wbs-text)",
-                  }}
-                >
-                  {draft[level]}
-                </span>
-                <button
-                  type="button"
-                  disabled={plusDisabled}
-                  onClick={() => bump(level, 1)}
-                  style={stepperBtnStyle(plusDisabled)}
-                  aria-label={`Increase ${level}`}
-                >
-                  +
-                </button>
-              </div>
-            </div>
-          ))}
+      <div
+        ref={popRef}
+        style={{
+          position: "fixed",
+          top: pos.top,
+          left: pos.left,
+          width: 280,
+          background: "var(--wbs-card)",
+          border: "1px solid var(--wbs-line)",
+          borderRadius: 8,
+          boxShadow: "0 8px 24px rgba(0,0,0,0.14)",
+          zIndex: 1400,
+          padding: 12,
+          fontFamily: "inherit",
+        }}
+      >
+        <div style={{ fontSize: 12, fontWeight: 700, color: "var(--wbs-heading)", marginBottom: 10 }}>
+          Resource Level Distribution
+        </div>
+        {RESOURCE_LEVELS.map((level) => (
           <div
+            key={level}
             style={{
-              fontSize: 12,
-              fontWeight: 600,
-              color: complete ? "#059669" : "#dc2626",
-              margin: "6px 0 10px",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              marginBottom: 8,
+              gap: 8,
             }}
           >
-            Assigned: {assigned} / {qty}
+            <span style={{ fontSize: 13, fontWeight: 600, color: "var(--wbs-text)", width: 64 }}>{level}</span>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <button
+                type="button"
+                disabled={draft[level] <= 0}
+                onClick={() => bump(level, -1)}
+                style={stepperBtnStyle(draft[level] <= 0)}
+                aria-label={`Decrease ${level}`}
+              >
+                −
+              </button>
+              <span
+                style={{
+                  minWidth: 22,
+                  textAlign: "center",
+                  fontSize: 13,
+                  fontWeight: 700,
+                  color: "var(--wbs-text)",
+                }}
+              >
+                {draft[level]}
+              </span>
+              <button
+                type="button"
+                disabled={plusDisabled}
+                onClick={() => bump(level, 1)}
+                style={stepperBtnStyle(plusDisabled)}
+                aria-label={`Increase ${level}`}
+              >
+                +
+              </button>
+            </div>
           </div>
-          <div style={{ display: "flex", justifyContent: "flex-end" }}>
-            <button
-              type="button"
-              disabled={!complete}
-              onClick={() => {
-                onChange(formatDist(draft), draft);
-                setOpen(false);
-              }}
-              style={{
-                ...btnStyle("primary"),
-                padding: "6px 14px",
-                fontSize: 12,
-                opacity: complete ? 1 : 0.5,
-                cursor: complete ? "pointer" : "not-allowed",
-              }}
-            >
-              OK
-            </button>
-          </div>
-        </div>,
-        document.body,
-      )
+        ))}
+        <div
+          style={{
+            fontSize: 12,
+            fontWeight: 600,
+            color: complete ? "#059669" : "#dc2626",
+            margin: "6px 0 10px",
+          }}
+        >
+          Assigned: {assigned} / {qty}
+        </div>
+        <div style={{ display: "flex", justifyContent: "flex-end" }}>
+          <button
+            type="button"
+            disabled={!complete}
+            onClick={() => {
+              onChange(formatDist(draft), draft);
+              setOpen(false);
+            }}
+            style={{
+              ...btnStyle("primary"),
+              padding: "6px 14px",
+              fontSize: 12,
+              opacity: complete ? 1 : 0.5,
+              cursor: complete ? "pointer" : "not-allowed",
+            }}
+          >
+            OK
+          </button>
+        </div>
+      </div>,
+      document.body,
+    )
     : null;
 
   return (

@@ -5,7 +5,7 @@ import { GlobalSearch } from "@/components/global-search";
 import { FinancialYearFilter } from "@/lib/financial-year";
 import { GlobalNotificationBell } from "./global-notification-bell";
 import { ThemeToggle } from "@/components/theme-toggle";
-import { useRoleContext, roleLabels, backendRoleLabels } from "@/lib/role-context";
+import { useRoleContext, resolveBackendRoleLabel, backendRoleLabels } from "@/lib/role-context";
 import { useAuth } from "@/lib/auth-context";
 import { DEMO_PERSONAS, type DemoRoleKey, type DemoPersona } from "@/lib/user-personas";
 import {
@@ -62,9 +62,7 @@ export function AppTopbar({ title, subtitle }: { title: string; subtitle?: React
       .catch(() => {});
   }, [allowUserSwitch]);
 
-  const roleLabel = authUser?.role
-    ? (backendRoleLabels[authUser.role] ?? roleLabels[role as keyof typeof roleLabels] ?? authUser.role)
-    : (roleLabels[role as keyof typeof roleLabels] ?? String(role));
+  const roleLabel = resolveBackendRoleLabel(authUser?.role, role);
 
   const notifCount =
     assignedIssues.filter((i) => i.status === "open").length + pendingTimesheets.length;

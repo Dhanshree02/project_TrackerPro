@@ -1426,7 +1426,7 @@ export function ProjectDetailPage() {
 
   const applyLeadershipRows = useCallback((items: ApiProjectTeamMember[]) => {
 
-    managersFromTeamMembers(items).then(setDbLeaders).catch(() => {});
+    managersFromTeamMembers(items).then(setDbLeaders).catch(() => { });
 
   }, []);
 
@@ -1473,9 +1473,30 @@ export function ProjectDetailPage() {
   useEffect(() => {
 
     if (projectRefreshKey > 0 && isApiGuid(rawId)) {
-
-      fetchProjectServices(rawId).then(setDbServices).catch(() => {});
-
+      Promise.all([
+        fetchProject(rawId).catch(() => null),
+        fetchProjectServices(rawId).catch(() => null),
+      ]).then(([proj, rows]) => {
+        if (proj) setDbProject(proj);
+        if (rows) {
+          setDbServices(rows);
+          setLiveServiceDates(rows.map((s) => ({
+            startDate: s.startDate ? String(s.startDate) : "",
+            endDate: s.endDate ? String(s.endDate) : "",
+          })));
+          dhStore.replaceServicePrereqRows(
+            rawId,
+            rows.map((s) => ({
+              serviceId: s.id,
+              serviceName: s.serviceName,
+              collectionStatus: (s.collectionStatus || "Pending To Collect") as "Pending To Collect" | "Collected",
+              validationStatus: (s.validationStatus || "Pending To Validate") as "Pending To Validate" | "Validated",
+              billingStatus: (s.billingStatus || "Advance Pending") as "Advance Received" | "Advance Pending" | "Advance Not Required",
+              isReady: Boolean(s.isReady),
+            })),
+          );
+        }
+      }).catch(() => { });
     }
 
   }, [projectRefreshKey, rawId]);
@@ -1516,7 +1537,7 @@ export function ProjectDetailPage() {
 
           if (!cancelled) setDbLeaders(leaders);
 
-        }).catch(() => {});
+        }).catch(() => { });
 
       }
 
@@ -1536,7 +1557,7 @@ export function ProjectDetailPage() {
 
             if (!cancelled) setDbLeaders(leaders);
 
-          }).catch(() => {});
+          }).catch(() => { });
 
         }
 
@@ -1710,11 +1731,11 @@ export function ProjectDetailPage() {
 
                 ? {
 
-                    ...current,
+                  ...current,
 
-                    poStatus: current.poStatus === "PO Not Required" ? current.poStatus : "PO Received",
+                  poStatus: current.poStatus === "PO Not Required" ? current.poStatus : "PO Received",
 
-                  }
+                }
 
                 : current,
 
@@ -1774,59 +1795,59 @@ export function ProjectDetailPage() {
 
         ? {
 
-            ...fromStore,
+          ...fromStore,
 
-            ...mappedDb,
+          ...mappedDb,
 
-            renewedFromProjectId: mappedDb.renewedFromProjectId || fromStore.renewedFromProjectId || undefined,
+          renewedFromProjectId: mappedDb.renewedFromProjectId || fromStore.renewedFromProjectId || undefined,
 
-            renewedFromWbsId: mappedDb.renewedFromWbsId || fromStore.renewedFromWbsId || undefined,
+          renewedFromWbsId: mappedDb.renewedFromWbsId || fromStore.renewedFromWbsId || undefined,
 
-            wbsDetails: {
+          wbsDetails: {
 
-              ...(fromStore.wbsDetails ?? {}),
+            ...(fromStore.wbsDetails ?? {}),
 
-              ...(mappedDb.wbsDetails ?? {}),
+            ...(mappedDb.wbsDetails ?? {}),
 
-              services:
+            services:
 
-                (mappedDb.wbsDetails?.services?.length ? mappedDb.wbsDetails.services : fromStore.wbsDetails?.services) ?? [],
+              (mappedDb.wbsDetails?.services?.length ? mappedDb.wbsDetails.services : fromStore.wbsDetails?.services) ?? [],
 
-              accounts: {
+            accounts: {
 
-                ...(fromStore.wbsDetails?.accounts ?? {}),
+              ...(fromStore.wbsDetails?.accounts ?? {}),
 
-                ...(mappedDb.wbsDetails?.accounts ?? {}),
+              ...(mappedDb.wbsDetails?.accounts ?? {}),
 
-                poFileName:
+              poFileName:
 
-                  savedPo?.fileName ||
+                savedPo?.fileName ||
 
-                  (poLoaded ? "" : fromStore.wbsDetails?.accounts?.poFileName || ""),
+                (poLoaded ? "" : fromStore.wbsDetails?.accounts?.poFileName || ""),
 
-                poFileDataUrl: poLoaded
+              poFileDataUrl: poLoaded
 
-                  ? undefined
+                ? undefined
 
-                  : mappedDb.wbsDetails?.accounts?.poFileDataUrl || fromStore.wbsDetails?.accounts?.poFileDataUrl,
+                : mappedDb.wbsDetails?.accounts?.poFileDataUrl || fromStore.wbsDetails?.accounts?.poFileDataUrl,
 
-                invoices:
+              invoices:
 
-                  dbInvoices !== null
+                dbInvoices !== null
 
-                    ? (mappedDb.wbsDetails?.accounts?.invoices ?? [])
+                  ? (mappedDb.wbsDetails?.accounts?.invoices ?? [])
 
-                    : ((mappedDb.wbsDetails?.accounts?.invoices?.length
+                  : ((mappedDb.wbsDetails?.accounts?.invoices?.length
 
-                        ? mappedDb.wbsDetails.accounts.invoices
+                    ? mappedDb.wbsDetails.accounts.invoices
 
-                        : fromStore.wbsDetails?.accounts?.invoices) ?? []),
-
-              },
+                    : fromStore.wbsDetails?.accounts?.invoices) ?? []),
 
             },
 
-          }
+          },
+
+        }
 
         : mappedDb
 
@@ -1874,67 +1895,72 @@ export function ProjectDetailPage() {
 
       ? {
 
-          ...base,
+        ...base,
 
-          projectManagers: dbProject.projectManagers ?? base.projectManagers ?? [],
+        projectManagers: dbProject.projectManagers ?? base.projectManagers ?? [],
 
-          seniorProjectManagers: dbProject.seniorProjectManagers ?? base.seniorProjectManagers ?? [],
+        seniorProjectManagers: dbProject.seniorProjectManagers ?? base.seniorProjectManagers ?? [],
 
-          projectManagerId: dbProject.projectManagerId ?? base.projectManagerId,
+        projectManagerId: dbProject.projectManagerId ?? base.projectManagerId,
 
-          projectManagerName: dbProject.projectManagerName ?? base.projectManagerName,
+        projectManagerName: dbProject.projectManagerName ?? base.projectManagerName,
 
-        }
+      }
 
       : base;
 
     const withLeaders = dbLeaders
       ? {
-          ...withManagers,
-          projectManagers: dbLeaders.projectManagers?.length ? dbLeaders.projectManagers : withManagers.projectManagers,
-          seniorProjectManagers: dbLeaders.seniorProjectManagers?.length ? dbLeaders.seniorProjectManagers : withManagers.seniorProjectManagers,
-          teamLeads: dbLeaders.teamLeads,
-          teamLeadId: dbLeaders.teamLeads[0]?.employeeId ?? withManagers.teamLeadId,
-          teamLeadName: dbLeaders.teamLeads[0]?.name ?? withManagers.teamLeadName,
-        }
+        ...withManagers,
+        projectManagers: dbLeaders.projectManagers?.length ? dbLeaders.projectManagers : withManagers.projectManagers,
+        seniorProjectManagers: dbLeaders.seniorProjectManagers?.length ? dbLeaders.seniorProjectManagers : withManagers.seniorProjectManagers,
+        teamLeads: dbLeaders.teamLeads,
+        teamLeadId: dbLeaders.teamLeads[0]?.employeeId ?? withManagers.teamLeadId,
+        teamLeadName: dbLeaders.teamLeads[0]?.name ?? withManagers.teamLeadName,
+      }
 
       : dbProject
 
         ? {
 
-            ...withManagers,
+          ...withManagers,
 
-            projectManagers: [],
+          projectManagers: [],
 
-            seniorProjectManagers: [],
+          seniorProjectManagers: [],
 
-            teamLeads: [],
+          teamLeads: [],
 
-            teamLeadId: undefined,
+          teamLeadId: undefined,
 
-            teamLeadName: undefined,
+          teamLeadName: undefined,
 
-          }
+        }
 
         : withManagers;
 
-    const dateSource = liveServiceDates?.length ? liveServiceDates : withLeaders.wbsDetails?.services;
+    const dateSource = (liveServiceDates?.length ? liveServiceDates : withLeaders.wbsDetails?.services) ?? [];
 
-    const dated = !dateSource?.length
+    const activeDateSource = dateSource.filter((s: any) => !s.isDeleted && s.changeStatus !== "Deleted");
+
+    const hasValidServiceStarts = activeDateSource.some((s: any) => Boolean(s.startDate));
+    const hasValidServiceEnds = activeDateSource.some((s: any) => Boolean(s.endDate));
+
+    const dated = !activeDateSource.length || (!hasValidServiceStarts && !hasValidServiceEnds)
 
       ? withLeaders
 
       : (() => {
 
-          const dates = deriveProjectDates(dateSource, withLeaders.startDate, withLeaders.endDate);
+        const dates = deriveProjectDates(activeDateSource, withLeaders.startDate, withLeaders.endDate);
 
-          const explicitEnd = withLeaders.endDate ? String(withLeaders.endDate).slice(0, 10) : "";
+        return {
+          ...withLeaders,
+          startDate: hasValidServiceStarts ? dates.startDate : withLeaders.startDate,
+          endDate: hasValidServiceEnds ? dates.endDate : withLeaders.endDate,
+        };
 
-          const resolvedEnd = explicitEnd && explicitEnd > dates.endDate ? explicitEnd : dates.endDate;
-
-          return { ...withLeaders, startDate: dates.startDate, endDate: resolvedEnd };
-
-        })();
+      })();
 
     if (!dbProject || !dbServices?.length) return attachBilling(dated);
 
@@ -1985,7 +2011,7 @@ export function ProjectDetailPage() {
         .then((updated) => {
           setDbProject((prev) => (prev ? { ...prev, progress: updated.progress } : prev));
         })
-        .catch(() => {});
+        .catch(() => { });
     }
   }, [rawId, project?.id, project?.name, overallProjectProgress, dbProject?.progress, dbProject?.name]);
 
@@ -2212,7 +2238,7 @@ export function ProjectDetailPage() {
 
       })
 
-      .catch(() => {});
+      .catch(() => { });
 
     return () => {
 
@@ -2231,7 +2257,7 @@ export function ProjectDetailPage() {
         .then((data) => {
           if (active) setOverviewExtRequests(data || []);
         })
-        .catch(() => {});
+        .catch(() => { });
     }
     return () => {
       active = false;
@@ -3418,6 +3444,10 @@ export function ProjectDetailPage() {
 
               latestApprovedExt={latestApprovedExt}
 
+              servicesRefreshKey={projectRefreshKey}
+
+              onServicesRefreshed={() => setProjectRefreshKey((k) => k + 1)}
+
             />
 
           )}
@@ -3907,14 +3937,14 @@ function WbsTab({
                   const raw = JSON.parse(r.commentsJson);
                   if (Array.isArray(raw)) parsedComments = raw;
                 }
-              } catch {}
+              } catch { }
               let parsedHistory: any[] = [];
               try {
                 if (r.historyJson) {
                   const raw = JSON.parse(r.historyJson);
                   if (Array.isArray(raw)) parsedHistory = raw.flat(Infinity);
                 }
-              } catch {}
+              } catch { }
               return {
                 id: r.id,
                 projectId: r.projectId,
@@ -3980,7 +4010,7 @@ function WbsTab({
 
   const loadServices = useCallback(() => {
 
-    if (!isApiGuid(project.id)) return () => {};
+    if (!isApiGuid(project.id)) return () => { };
 
     let active = true;
 
@@ -4233,7 +4263,7 @@ function WbsTab({
                   triggerLabel="Bulk Upload WBS"
                   title="Bulk Upload WBS Services"
                   description="Add multiple Section A services to this project using the standard WBS Excel template."
-                  samplePath={`/api/v1/projects/wbs/bulk/sample?contractType=${encodeURIComponent(project.contractType || "")}&projectType=${encodeURIComponent(project.projectType || "")}`}
+                  samplePath={`/api/v1/projects/wbs/bulk/sample?contractType=${encodeURIComponent(project.contractType || "")}&projectType=${encodeURIComponent(project.projectType || "")}&projectId=${encodeURIComponent(project.id)}`}
                   sampleFileName="wbs-services-bulk-upload-sample.xlsx"
                   uploadPath={`/api/v1/projects/${project.id}/services/bulk`}
                   itemNoun="service"
@@ -5024,6 +5054,10 @@ function OverviewTab({
 
   latestApprovedExt: propLatestApprovedExt,
 
+  servicesRefreshKey = 0,
+
+  onServicesRefreshed,
+
 }: {
 
   project: Project;
@@ -5044,6 +5078,10 @@ function OverviewTab({
 
   latestApprovedExt?: ProjectExtensionRequest | null;
 
+  servicesRefreshKey?: number;
+
+  onServicesRefreshed?: () => void;
+
 }) {
 
   const { isAdmin, isDhanshree, isProjectManager, isSeniorPm, isPmFamily, isPmoFamily, isAccounts, isSales, hideBudget, assignedProjects } =
@@ -5051,6 +5089,8 @@ function OverviewTab({
     useRoleContext();
 
   const { canView, canManage } = usePermissions();
+
+  const canManageWbsOverview = isAdmin || isDhanshree || canManage("project-wbs");
 
   const canViewSpm = isAdmin || isDhanshree || canView("overview-senior-project-managers");
 
@@ -5090,7 +5130,7 @@ function OverviewTab({
         .then((data) => {
           if (active) setInternalExtRequests(data || []);
         })
-        .catch(() => {});
+        .catch(() => { });
     }
     return () => {
       active = false;
@@ -5138,7 +5178,7 @@ function OverviewTab({
 
       })
 
-      .catch(() => {});
+      .catch(() => { });
 
     return () => {
 
@@ -5391,12 +5431,14 @@ function OverviewTab({
   // carry line totals, so Overview reads them here (same source as the WBS tab).
 
   const [liveServices, setLiveServices] = useState<any[] | null>(null);
+  const [rawApiServices, setRawApiServices] = useState<ApiProjectService[]>([]);
 
   useEffect(() => {
 
     if (!isApiGuid(project.id)) {
 
       setLiveServices(null);
+      setRawApiServices([]);
 
       return;
 
@@ -5410,17 +5452,47 @@ function OverviewTab({
 
         if (!active) return;
 
+        setRawApiServices(rows);
+
         setLiveServices(
 
           rows.map((s) => ({
 
             id: s.id,
 
+            taskId: s.taskId || "",
+
+            department: s.department || "",
+
+            subDepartment: s.subDepartment || "",
+
+            serviceName: s.serviceName || "",
+
+            resourceLevel: s.resourceLevel || "",
+
+            frequency: s.frequency || "Once",
+
+            location: s.location || "",
+
+            locationText: s.locationText || "",
+
+            deliveryModel: s.deliveryModel || "",
+
+            serviceModel: s.serviceModel || "",
+
+            finalDeliveryFormat: s.finalDeliveryFormat || "",
+
+            tools: s.tools || "",
+
             qty: s.qty || 1,
 
             unitPrice: s.unitPrice || 0,
 
             total: s.total || ((s.unitPrice || 0) * (s.qty || 1)),
+
+            durationDays: s.durationDays || 0,
+
+            durationHours: s.durationHours || ((s.durationDays || 0) * 8),
 
             totalDays: s.totalDays || s.durationDays || 0,
 
@@ -5430,6 +5502,12 @@ function OverviewTab({
 
             endDate: s.endDate ? String(s.endDate).slice(0, 10) : "",
 
+            changeStatus: s.changeStatus || (s.isDeleted ? "Deleted" : "Active"),
+
+            isDeleted: Boolean(s.isDeleted),
+
+            isReady: Boolean(s.isReady),
+
           })),
 
         );
@@ -5438,7 +5516,10 @@ function OverviewTab({
 
       .catch(() => {
 
-        if (active) setLiveServices(null);
+        if (active) {
+          setLiveServices(null);
+          setRawApiServices([]);
+        }
 
       });
 
@@ -5448,13 +5529,14 @@ function OverviewTab({
 
     };
 
-  }, [project.id]);
+  }, [project.id, servicesRefreshKey, wbs?.services?.length]);
 
 
 
   // Derive project start date as the earliest service start date and end date as the latest service end date
 
-  const services = ((liveServices && liveServices.length > 0) ? liveServices : (wbs?.services ?? [])) as any[];
+  const services = (((liveServices && liveServices.length > 0) ? liveServices : (wbs?.services ?? [])) as any[])
+    .filter((s) => !s.isDeleted && s.changeStatus !== "Deleted");
 
   const hasWbsData = !!(project.wbsId || wbs || services.length > 0);
 
@@ -5484,11 +5566,7 @@ function OverviewTab({
 
   const projEnd = project.endDate ? String(project.endDate).slice(0, 10) : "";
 
-  const effectiveEndDate = projEnd && latestServiceEnd
-
-    ? (projEnd > latestServiceEnd ? projEnd : latestServiceEnd)
-
-    : (projEnd || latestServiceEnd);
+  const effectiveEndDate = latestServiceEnd || projEnd;
 
 
 
@@ -5671,33 +5749,23 @@ function OverviewTab({
 
             </div>
 
-            {(displayDays || displayHours) ? (
+            {(displayDays || displayHours || effectiveStartDate || effectiveEndDate) ? (
 
-              <div className="grid grid-cols-2 gap-3 pt-2 border-t border-border">
+              <div className="space-y-2 pt-2 border-t border-border">
 
-                {displayDays ? (
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Project Duration</div>
 
-                  <div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
 
-                    <div className="text-[11px] text-muted-foreground font-medium mb-0.5">Total Days</div>
+                  <DetailField label="Start Date" value={formatDate(effectiveStartDate)} />
 
-                    <div className="text-sm font-semibold">-</div>
+                  <DetailField label="Project End Date" value={formatDate(activeApprovedExt?.requestedEndDate || effectiveEndDate)} />
 
-                  </div>
+                  <DetailField label="Total Days" value={displayDays ? String(displayDays) : "—"} />
 
-                ) : null}
+                  <DetailField label="Total Hours" value={displayHours ? String(displayHours) : "—"} />
 
-                {displayHours ? (
-
-                  <div>
-
-                    <div className="text-[11px] text-muted-foreground font-medium mb-0.5">Total Hours</div>
-
-                    <div className="text-sm font-semibold">-</div>
-
-                  </div>
-
-                ) : null}
+                </div>
 
               </div>
 
@@ -5794,6 +5862,164 @@ function OverviewTab({
           {/* Senior Project Managers, Project Managers, and Team Leads cards hidden in Overview */}
 
         </aside>
+
+      )}
+
+      {hasWbsData && (
+
+        <div className="md:col-span-3 space-y-5 pt-2">
+
+          <div className="rounded-lg border border-border bg-card p-4 space-y-4">
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
+
+              <div>
+
+                <h3 className="text-sm font-semibold text-foreground">WBS Overview</h3>
+
+                <p className="text-xs text-muted-foreground">
+
+                  WBS details, service deliverables, project duration, PMO intake, and prerequisite workflow
+
+                </p>
+
+              </div>
+
+              <span className="text-xs font-medium text-muted-foreground">
+
+                {services.length} active {services.length === 1 ? "service" : "services"}
+
+              </span>
+
+            </div>
+
+            {services.length > 0 ? (
+
+              <div className="overflow-x-auto rounded-md border border-border">
+
+                <table className="w-full text-xs text-left divide-y divide-border">
+
+                  <thead className="bg-muted/40 text-muted-foreground font-semibold">
+
+                    <tr>
+
+                      <th className="px-3 py-2 whitespace-nowrap">Service ID</th>
+
+                      <th className="px-3 py-2 whitespace-nowrap">Department</th>
+
+                      <th className="px-3 py-2 whitespace-nowrap">Subdepartment</th>
+
+                      <th className="px-3 py-2 whitespace-nowrap">Service Name</th>
+
+                      <th className="px-3 py-2 text-center whitespace-nowrap">Qty</th>
+
+                      <th className="px-3 py-2 whitespace-nowrap">Resource Level</th>
+
+                      <th className="px-3 py-2 whitespace-nowrap">Frequency</th>
+
+                      <th className="px-3 py-2 whitespace-nowrap">Delivery Model</th>
+
+                      <th className="px-3 py-2 whitespace-nowrap">Delivery Site</th>
+
+                      <th className="px-3 py-2 whitespace-nowrap">Service Model</th>
+
+                      <th className="px-3 py-2 whitespace-nowrap">Format</th>
+
+                      <th className="px-3 py-2 whitespace-nowrap">Tools</th>
+
+                      <th className="px-3 py-2 text-center whitespace-nowrap">Start Date</th>
+
+                      <th className="px-3 py-2 text-center whitespace-nowrap">End Date</th>
+
+                      <th className="px-3 py-2 text-center whitespace-nowrap">Duration (Hrs)</th>
+
+                      <th className="px-3 py-2 text-center whitespace-nowrap">Total Days</th>
+
+                      <th className="px-3 py-2 text-center whitespace-nowrap">Total Hours</th>
+
+                    </tr>
+
+                  </thead>
+
+                  <tbody className="divide-y divide-border">
+
+                    {services.map((svc, idx) => (
+
+                      <tr key={svc.id || idx} className="hover:bg-muted/20">
+
+                        <td className="px-3 py-2 font-mono whitespace-nowrap">{svc.taskId || `WBS-${String(idx + 1).padStart(2, "0")}`}</td>
+
+                        <td className="px-3 py-2 whitespace-nowrap">{svc.department || "—"}</td>
+
+                        <td className="px-3 py-2 whitespace-nowrap">{svc.subDepartment || "—"}</td>
+
+                        <td className="px-3 py-2 font-medium whitespace-nowrap">{svc.serviceName || "—"}</td>
+
+                        <td className="px-3 py-2 text-center tabular-nums whitespace-nowrap">{svc.qty ?? 1}</td>
+
+                        <td className="px-3 py-2 whitespace-nowrap">{svc.resourceLevel || "—"}</td>
+
+                        <td className="px-3 py-2 whitespace-nowrap">{svc.frequency || "—"}</td>
+
+                        <td className="px-3 py-2 whitespace-nowrap">{svc.location || svc.deliveryModel || "—"}</td>
+
+                        <td className="px-3 py-2 whitespace-nowrap">{svc.locationText || "NA"}</td>
+
+                        <td className="px-3 py-2 whitespace-nowrap">{svc.serviceModel || "—"}</td>
+
+                        <td className="px-3 py-2 whitespace-nowrap">{svc.finalDeliveryFormat || "—"}</td>
+
+                        <td className="px-3 py-2 whitespace-nowrap">{svc.tools || "—"}</td>
+
+                        <td className="px-3 py-2 text-center font-mono whitespace-nowrap">{svc.startDate || "—"}</td>
+
+                        <td className="px-3 py-2 text-center font-mono whitespace-nowrap">{svc.endDate || "—"}</td>
+
+                        <td className="px-3 py-2 text-center tabular-nums whitespace-nowrap">{svc.durationHours ?? ((svc.durationDays || 0) * 8 || "—")}</td>
+
+                        <td className="px-3 py-2 text-center tabular-nums whitespace-nowrap">{svc.totalDays ?? "—"}</td>
+
+                        <td className="px-3 py-2 text-center tabular-nums whitespace-nowrap">{svc.totalHrs ?? svc.totalHours ?? "—"}</td>
+
+                      </tr>
+
+                    ))}
+
+                  </tbody>
+
+                </table>
+
+              </div>
+
+            ) : (
+
+              <p className="text-xs text-muted-foreground italic">
+
+                No WBS services uploaded yet. Upload WBS services in the WBS tab to populate service schedules and Project End Date.
+
+              </p>
+
+            )}
+
+            <WbsPrerequisiteSection
+
+              project={project}
+
+              client={client}
+
+              readOnly={!canManageWbsOverview}
+
+              onLeadershipSaved={onLeadershipSaved}
+
+              onServicesRefreshed={onServicesRefreshed}
+
+              liveServices={rawApiServices}
+
+            />
+
+          </div>
+
+        </div>
 
       )}
 
@@ -5964,7 +6190,7 @@ function ExtensionRequestPanel({ project, canManage = true }: { project: Project
 
 
 
-  
+
   const selectedExt = useMemo(() => {
     return requests.find((r) => r.id === selectedExtId);
   }, [requests, selectedExtId]);
@@ -6013,7 +6239,7 @@ function ExtensionRequestPanel({ project, canManage = true }: { project: Project
     }
   };
 
-const visibleApprovers = useMemo(() => {
+  const visibleApprovers = useMemo(() => {
 
     const needle = query.trim().toLowerCase();
 
@@ -6607,7 +6833,7 @@ const visibleApprovers = useMemo(() => {
 
       )}
 
-    
+
 
       {/* Extension Request Review Details Modal */}
       {selectedExt && (
@@ -6816,12 +7042,12 @@ const visibleApprovers = useMemo(() => {
                         s === "approved"
                           ? "bg-emerald-50 text-emerald-700 border-emerald-200"
                           : s === "rejected"
-                          ? "bg-red-50 text-red-700 border-red-200"
-                          : s === "hold"
-                          ? "bg-amber-50 text-amber-700 border-amber-200"
-                          : s === "request changes"
-                          ? "bg-blue-50 text-blue-700 border-blue-200"
-                          : "bg-orange-50 text-orange-700 border-orange-200";
+                            ? "bg-red-50 text-red-700 border-red-200"
+                            : s === "hold"
+                              ? "bg-amber-50 text-amber-700 border-amber-200"
+                              : s === "request changes"
+                                ? "bg-blue-50 text-blue-700 border-blue-200"
+                                : "bg-orange-50 text-orange-700 border-orange-200";
                       return (
                         <span className={cn("inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-bold", statusTone)}>
                           {selectedExt.status}
@@ -9211,7 +9437,7 @@ function applyPersistedTasks(
 
         ? map.get(taskLeafKey(dbServiceId, period, fallbackPhase, task.taskId)) ||
 
-          map.get(taskLeafKey(serviceName, period, fallbackPhase, task.taskId))
+        map.get(taskLeafKey(serviceName, period, fallbackPhase, task.taskId))
 
         : undefined) ||
 
@@ -9219,7 +9445,7 @@ function applyPersistedTasks(
 
         ? map.get(taskLeafKey(dbServiceId, period, abbrPhase, task.taskId)) ||
 
-          map.get(taskLeafKey(serviceName, period, abbrPhase, task.taskId))
+        map.get(taskLeafKey(serviceName, period, abbrPhase, task.taskId))
 
         : undefined);
 
@@ -9455,31 +9681,9 @@ function applyPersistedTasks(
 
         ? svc.quarters.map((q) => ({
 
-            ...q,
+          ...q,
 
-            aps: q.aps.map((ap) => {
-
-              const label = resolveFolderLabel(ap.label);
-
-              return {
-
-                ...ap,
-
-                label,
-
-                tasks: resolveFolderTasks(ap.tasks, svc.serviceId, svc.serviceName, svc.serviceCode, q.label, label),
-
-              };
-
-            }),
-
-          }))
-
-        : null,
-
-      aps: svc.aps
-
-        ? svc.aps.map((ap) => {
+          aps: q.aps.map((ap) => {
 
             const label = resolveFolderLabel(ap.label);
 
@@ -9489,11 +9693,33 @@ function applyPersistedTasks(
 
               label,
 
-              tasks: resolveFolderTasks(ap.tasks, svc.serviceId, svc.serviceName, svc.serviceCode, "", label),
+              tasks: resolveFolderTasks(ap.tasks, svc.serviceId, svc.serviceName, svc.serviceCode, q.label, label),
 
             };
 
-          })
+          }),
+
+        }))
+
+        : null,
+
+      aps: svc.aps
+
+        ? svc.aps.map((ap) => {
+
+          const label = resolveFolderLabel(ap.label);
+
+          return {
+
+            ...ap,
+
+            label,
+
+            tasks: resolveFolderTasks(ap.tasks, svc.serviceId, svc.serviceName, svc.serviceCode, "", label),
+
+          };
+
+        })
 
         : null,
 
@@ -9910,7 +10136,7 @@ function DhTasksTab({
 
       setCatalogAbbrMap(map);
 
-    }).catch(() => {});
+    }).catch(() => { });
 
     return () => {
 
@@ -10533,8 +10759,8 @@ function DhTasksTab({
                 const rawDescendantUtilized = descendantTasks.reduce((sum, t) => sum + utilizedOf(t), 0);
                 const serviceApplicationsCount = row.type === "service"
                   ? (row.service.quarters
-                      ? row.service.quarters.reduce((sum, q) => sum + (q.aps ? q.aps.length : 0), 0)
-                      : (row.service.aps?.length ?? 1))
+                    ? row.service.quarters.reduce((sum, q) => sum + (q.aps ? q.aps.length : 0), 0)
+                    : (row.service.aps?.length ?? 1))
                   : 1;
                 const totalUtilizedHours = row.type === "service"
                   ? rawDescendantUtilized / Math.max(1, serviceApplicationsCount)
@@ -11012,43 +11238,29 @@ function DhTasksTab({
 
                                             {!readOnly && (
 
-                                            <button
+                                              <button
 
-                                              onClick={async () => {
+                                                onClick={async () => {
 
-                                                if (useApiTasks) {
+                                                  if (useApiTasks) {
 
-                                                  try {
+                                                    try {
 
-                                                    const [projectMembers, shadowMembers] = await Promise.all([
+                                                      const [projectMembers, shadowMembers] = await Promise.all([
 
-                                                      fetchProjectTeamMembers(project.id),
+                                                        fetchProjectTeamMembers(project.id),
 
-                                                      fetchProjectTeamMembers(project.id, { shadow: true }),
+                                                        fetchProjectTeamMembers(project.id, { shadow: true }),
 
-                                                    ]);
+                                                      ]);
 
-                                                    const named = [...projectMembers, ...shadowMembers].filter(
+                                                      const named = [...projectMembers, ...shadowMembers].filter(
 
-                                                      (m) => m.employeeId && m.employeeName?.trim() && m.employeeName !== "Unknown User" && !isManagerRole(m.memberRole),
+                                                        (m) => m.employeeId && m.employeeName?.trim() && m.employeeName !== "Unknown User" && !isManagerRole(m.memberRole),
 
-                                                    );
+                                                      );
 
-                                                    dhStore.registerPeople(named.map((m) => ({
-
-                                                      id: m.employeeId,
-
-                                                      name: m.employeeName,
-
-                                                      role: m.employeeRole || "Team Member",
-
-                                                      email: m.employeeEmail || "",
-
-                                                    })));
-
-                                                    setApiPool(named.map((m) => ({
-
-                                                      person: {
+                                                      dhStore.registerPeople(named.map((m) => ({
 
                                                         id: m.employeeId,
 
@@ -11056,61 +11268,61 @@ function DhTasksTab({
 
                                                         role: m.employeeRole || "Team Member",
 
-                                                        avatar: m.employeeName.slice(0, 2).toUpperCase(),
-
                                                         email: m.employeeEmail || "",
 
-                                                      },
+                                                      })));
 
-                                                      isProjectTeam: m.memberRole ? m.memberRole === "ProjectTeam" : !m.isShadowTeam,
+                                                      setApiPool(named.map((m) => ({
 
-                                                      isShadowTeam: m.memberRole ? m.memberRole === "ShadowTeam" : m.isShadowTeam,
+                                                        person: {
 
-                                                    })));
+                                                          id: m.employeeId,
 
-                                                  } catch (err) {
+                                                          name: m.employeeName,
 
-                                                    toast.error(err instanceof Error ? err.message : "Could not load team members");
+                                                          role: m.employeeRole || "Team Member",
+
+                                                          avatar: m.employeeName.slice(0, 2).toUpperCase(),
+
+                                                          email: m.employeeEmail || "",
+
+                                                        },
+
+                                                        isProjectTeam: m.memberRole ? m.memberRole === "ProjectTeam" : !m.isShadowTeam,
+
+                                                        isShadowTeam: m.memberRole ? m.memberRole === "ShadowTeam" : m.isShadowTeam,
+
+                                                      })));
+
+                                                    } catch (err) {
+
+                                                      toast.error(err instanceof Error ? err.message : "Could not load team members");
+
+                                                    }
 
                                                   }
 
-                                                }
+                                                  if (useApiTasks && t.dbId) {
 
-                                                if (useApiTasks && t.dbId) {
+                                                    try {
 
-                                                  try {
+                                                      const [resources, history] = await Promise.all([
 
-                                                    const [resources, history] = await Promise.all([
+                                                        fetchAssignableTaskResources(project.id, t.dbId),
 
-                                                      fetchAssignableTaskResources(project.id, t.dbId),
+                                                        fetchTaskAssignmentHistory(project.id, t.dbId),
 
-                                                      fetchTaskAssignmentHistory(project.id, t.dbId),
+                                                      ]);
 
-                                                    ]);
+                                                      setAssignHistory(history);
 
-                                                    setAssignHistory(history);
+                                                      const namedResources = resources.filter(
 
-                                                    const namedResources = resources.filter(
+                                                        (r) => r.employeeId && r.employeeName?.trim() && r.employeeName !== "Unknown User",
 
-                                                      (r) => r.employeeId && r.employeeName?.trim() && r.employeeName !== "Unknown User",
+                                                      );
 
-                                                    );
-
-                                                    dhStore.registerPeople(namedResources.map((r) => ({
-
-                                                      id: r.employeeId,
-
-                                                      name: r.employeeName,
-
-                                                      role: r.employeeRole || "Team Member",
-
-                                                      email: "",
-
-                                                    })));
-
-                                                    setApiPool(namedResources.map((r) => ({
-
-                                                      person: {
+                                                      dhStore.registerPeople(namedResources.map((r) => ({
 
                                                         id: r.employeeId,
 
@@ -11118,93 +11330,107 @@ function DhTasksTab({
 
                                                         role: r.employeeRole || "Team Member",
 
-                                                        avatar: r.employeeName.slice(0, 2).toUpperCase(),
-
                                                         email: "",
 
-                                                      },
+                                                      })));
 
-                                                      isProjectTeam: r.teamType !== "Shadow Team",
+                                                      setApiPool(namedResources.map((r) => ({
 
-                                                      isShadowTeam: r.teamType === "Shadow Team",
+                                                        person: {
 
-                                                    })));
+                                                          id: r.employeeId,
 
-                                                    const selectedIds = resources.filter((r) => r.isAssigned).map((r) => r.employeeId);
+                                                          name: r.employeeName,
 
-                                                    setDbTasks((prev) => prev.map((row) => {
+                                                          role: r.employeeRole || "Team Member",
 
-                                                      if (row.id !== t.dbId) return row;
+                                                          avatar: r.employeeName.slice(0, 2).toUpperCase(),
 
-                                                      const previous = new Map((row.assignments ?? []).map((a) => [a.employeeId, a]));
+                                                          email: "",
 
-                                                      return {
+                                                        },
 
-                                                        ...row,
+                                                        isProjectTeam: r.teamType !== "Shadow Team",
 
-                                                        assignments: resources.filter((r) => r.isAssigned).map((r) => {
+                                                        isShadowTeam: r.teamType === "Shadow Team",
 
-                                                          const kept = previous.get(r.employeeId);
+                                                      })));
 
-                                                          return {
+                                                      const selectedIds = resources.filter((r) => r.isAssigned).map((r) => r.employeeId);
 
-                                                            id: kept?.id || r.employeeId,
+                                                      setDbTasks((prev) => prev.map((row) => {
 
-                                                            taskId: t.dbId!,
+                                                        if (row.id !== t.dbId) return row;
 
-                                                            employeeId: r.employeeId,
+                                                        const previous = new Map((row.assignments ?? []).map((a) => [a.employeeId, a]));
 
-                                                            employeeName: r.employeeName,
+                                                        return {
 
-                                                            employeeCode: r.employeeCode,
+                                                          ...row,
 
-                                                            workEmail: kept?.workEmail || "",
+                                                          assignments: resources.filter((r) => r.isAssigned).map((r) => {
 
-                                                            role: r.employeeRole || kept?.role || "Contributor",
+                                                            const kept = previous.get(r.employeeId);
 
-                                                            allocatedHours: kept?.allocatedHours,
+                                                            return {
 
-                                                            utilizedHours: kept?.utilizedHours ?? 0,
+                                                              id: kept?.id || r.employeeId,
 
-                                                            timerAccumulatedSeconds: kept?.timerAccumulatedSeconds ?? 0,
+                                                              taskId: t.dbId!,
 
-                                                            isTimerRunning: kept?.isTimerRunning ?? false,
+                                                              employeeId: r.employeeId,
 
-                                                            currentElapsedSeconds: kept?.currentElapsedSeconds ?? 0,
+                                                              employeeName: r.employeeName,
 
-                                                            isActive: true,
+                                                              employeeCode: r.employeeCode,
 
-                                                          };
+                                                              workEmail: kept?.workEmail || "",
 
-                                                        }),
+                                                              role: r.employeeRole || kept?.role || "Contributor",
 
-                                                      };
+                                                              allocatedHours: kept?.allocatedHours,
 
-                                                    }));
+                                                              utilizedHours: kept?.utilizedHours ?? 0,
 
-                                                    setAssignFor({ ...t, assigneeIds: selectedIds });
+                                                              timerAccumulatedSeconds: kept?.timerAccumulatedSeconds ?? 0,
 
-                                                  } catch (err) {
+                                                              isTimerRunning: kept?.isTimerRunning ?? false,
 
-                                                    toast.error(err instanceof Error ? err.message : "Could not load team members");
+                                                              currentElapsedSeconds: kept?.currentElapsedSeconds ?? 0,
+
+                                                              isActive: true,
+
+                                                            };
+
+                                                          }),
+
+                                                        };
+
+                                                      }));
+
+                                                      setAssignFor({ ...t, assigneeIds: selectedIds });
+
+                                                    } catch (err) {
+
+                                                      toast.error(err instanceof Error ? err.message : "Could not load team members");
+
+                                                    }
+
+                                                    return;
 
                                                   }
 
-                                                  return;
+                                                  setAssignFor(t);
 
-                                                }
+                                                }}
 
-                                                setAssignFor(t);
+                                                className="inline-flex items-center justify-center gap-1 rounded-md border border-input bg-card px-2.5 py-1 text-[10px] font-medium hover:bg-accent text-muted-foreground hover:text-foreground transition-colors shadow-xs"
 
-                                              }}
+                                              >
 
-                                              className="inline-flex items-center justify-center gap-1 rounded-md border border-input bg-card px-2.5 py-1 text-[10px] font-medium hover:bg-accent text-muted-foreground hover:text-foreground transition-colors shadow-xs"
+                                                <UserPlus className="h-3.5 w-3.5" /> Assign
 
-                                            >
-
-                                              <UserPlus className="h-3.5 w-3.5" /> Assign
-
-                                            </button>
+                                              </button>
 
                                             )}
 
@@ -11294,17 +11520,17 @@ function DhTasksTab({
 
                                                         ? {
 
-                                                            ...row,
+                                                          ...row,
 
-                                                            stage: saved.stage,
+                                                          stage: saved.stage,
 
-                                                            utilizedHours: saved.utilizedHours,
+                                                          utilizedHours: saved.utilizedHours,
 
-                                                            actualStartDate: (saved.actualStartDate || row.actualStartDate || "").slice(0, 10),
+                                                          actualStartDate: (saved.actualStartDate || row.actualStartDate || "").slice(0, 10),
 
-                                                            actualEndDate: (saved.actualEndDate || row.actualEndDate || "").slice(0, 10),
+                                                          actualEndDate: (saved.actualEndDate || row.actualEndDate || "").slice(0, 10),
 
-                                                          }
+                                                        }
 
                                                         : row));
 
@@ -11628,7 +11854,7 @@ function DhTasksTab({
 
             ids.forEach((resId) => {
 
-              addTaskAssignment(project.id, assignFor.id, { resourceId: resId, role: "Member" }).catch(() => {});
+              addTaskAssignment(project.id, assignFor.id, { resourceId: resId, role: "Member" }).catch(() => { });
 
             });
 
@@ -11730,17 +11956,17 @@ function DhTasksTab({
 
                             ? {
 
-                                ...row,
+                              ...row,
 
-                                stage: "Completed",
+                              stage: "Completed",
 
-                                actualEndDate: todayStr,
+                              actualEndDate: todayStr,
 
-                                progress: 100,
+                              progress: 100,
 
-                                utilizedHours: row.utilizedHours ?? 0,
+                              utilizedHours: row.utilizedHours ?? 0,
 
-                              }
+                            }
 
                             : row
 
@@ -11758,19 +11984,19 @@ function DhTasksTab({
 
                             ? {
 
-                                ...row,
+                              ...row,
 
-                                stage: saved.stage,
+                              stage: saved.stage,
 
-                                utilizedHours: saved.utilizedHours,
+                              utilizedHours: saved.utilizedHours,
 
-                                actualStartDate: (saved.actualStartDate || row.actualStartDate || "").slice(0, 10),
+                              actualStartDate: (saved.actualStartDate || row.actualStartDate || "").slice(0, 10),
 
-                                actualEndDate: (saved.actualEndDate || todayStr).slice(0, 10),
+                              actualEndDate: (saved.actualEndDate || todayStr).slice(0, 10),
 
-                                progress: saved.progress,
+                              progress: saved.progress,
 
-                              }
+                            }
 
                             : row
 
@@ -12348,13 +12574,13 @@ function AssignTaskModal({ project, task, pool, selected, historyEntries, onClos
 
                         : p === "High"
 
-                        ? "border-amber-600 bg-amber-500 text-white shadow-sm ring-2 ring-amber-400/30"
+                          ? "border-amber-600 bg-amber-500 text-white shadow-sm ring-2 ring-amber-400/30"
 
-                        : p === "Medium"
+                          : p === "Medium"
 
-                        ? "border-blue-600 bg-blue-600 text-white shadow-sm ring-2 ring-blue-400/30"
+                            ? "border-blue-600 bg-blue-600 text-white shadow-sm ring-2 ring-blue-400/30"
 
-                        : "border-slate-600 bg-slate-600 text-white shadow-sm ring-2 ring-slate-400/30"
+                            : "border-slate-600 bg-slate-600 text-white shadow-sm ring-2 ring-slate-400/30"
 
                       : "border-input bg-card text-muted-foreground hover:bg-accent hover:text-foreground"
 
@@ -12392,105 +12618,105 @@ function AssignTaskModal({ project, task, pool, selected, historyEntries, onClos
 
         ) : (
 
-        <>
+          <>
 
-        <div className="relative">
+            <div className="relative">
 
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
 
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search team member…"
+              <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search team member…"
 
-            className="h-9 w-full rounded-md border border-input bg-background pl-8 pr-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+                className="h-9 w-full rounded-md border border-input bg-background pl-8 pr-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" />
 
-        </div>
+            </div>
 
-        {sel.length > 0 && (
+            {sel.length > 0 && (
 
-          <div className="flex flex-wrap gap-1.5 border-b border-border pb-3">
+              <div className="flex flex-wrap gap-1.5 border-b border-border pb-3">
 
-            {sel.map((id) => {
+                {sel.map((id) => {
 
-              const p = getPerson(id);
+                  const p = getPerson(id);
 
-              const teamInfo = pool.find(item => item.person.id === id);
+                  const teamInfo = pool.find(item => item.person.id === id);
 
-              const teamLabel = teamInfo?.isShadowTeam ? "(Shadow Team)" : "(Project Team)";
+                  const teamLabel = teamInfo?.isShadowTeam ? "(Shadow Team)" : "(Project Team)";
 
-              return (
+                  return (
 
-                <span key={id} className={cn("inline-flex items-center gap-1.5 rounded-full border py-0.5 pl-1 pr-2 text-xs font-medium shadow-sm",
+                    <span key={id} className={cn("inline-flex items-center gap-1.5 rounded-full border py-0.5 pl-1 pr-2 text-xs font-medium shadow-sm",
 
-                  teamInfo?.isShadowTeam ? "bg-purple-50 text-purple-700 border-purple-200" : "bg-blue-50 text-blue-700 border-blue-200")}>
+                      teamInfo?.isShadowTeam ? "bg-purple-50 text-purple-700 border-purple-200" : "bg-blue-50 text-blue-700 border-blue-200")}>
 
-                  <Avatar name={p.name} size={18} /> {p.name} <span className="text-[10px] text-muted-foreground">{teamLabel}</span>
+                      <Avatar name={p.name} size={18} /> {p.name} <span className="text-[10px] text-muted-foreground">{teamLabel}</span>
 
-                  <button onClick={() => handleToggle(id)} className="ml-1 text-muted-foreground hover:text-foreground"><X className="h-3 w-3" /></button>
+                      <button onClick={() => handleToggle(id)} className="ml-1 text-muted-foreground hover:text-foreground"><X className="h-3 w-3" /></button>
 
-                </span>
+                    </span>
 
-              );
+                  );
 
-            })}
+                })}
 
-          </div>
+              </div>
 
-        )}
+            )}
 
-        <ul className="max-h-48 divide-y divide-border overflow-y-auto rounded-md border border-border">
+            <ul className="max-h-48 divide-y divide-border overflow-y-auto rounded-md border border-border">
 
-          {visible.map(({ person: p, isProjectTeam, isShadowTeam }) => {
+              {visible.map(({ person: p, isProjectTeam, isShadowTeam }) => {
 
-            const isSel = sel.includes(p.id);
+                const isSel = sel.includes(p.id);
 
-            const teamLabel = isShadowTeam ? "Shadow Team" : "Project Team";
+                const teamLabel = isShadowTeam ? "Shadow Team" : "Project Team";
 
-            return (
+                return (
 
-              <li key={p.id}>
+                  <li key={p.id}>
 
-                <button onClick={() => handleToggle(p.id)}
+                    <button onClick={() => handleToggle(p.id)}
 
-                  className={cn("flex w-full items-center gap-3 px-3 py-2 text-left hover:bg-accent/40", isSel && "bg-primary/5")}>
+                      className={cn("flex w-full items-center gap-3 px-3 py-2 text-left hover:bg-accent/40", isSel && "bg-primary/5")}>
 
-                  <Avatar name={p.name} size={26} />
+                      <Avatar name={p.name} size={26} />
 
-                  <div className="flex-1 min-w-0">
+                      <div className="flex-1 min-w-0">
 
-                    <div className="text-sm font-medium">{p.name}</div>
+                        <div className="text-sm font-medium">{p.name}</div>
 
-                    <div className="text-[11px] text-muted-foreground flex items-center gap-1.5">
+                        <div className="text-[11px] text-muted-foreground flex items-center gap-1.5">
 
-                      <span>{p.role}</span>
+                          <span>{p.role}</span>
 
-                      <span>·</span>
+                          <span>·</span>
 
-                      <span className={cn("inline-flex px-1.5 py-0.2 rounded text-[9px] font-semibold border",
+                          <span className={cn("inline-flex px-1.5 py-0.2 rounded text-[9px] font-semibold border",
 
-                        isShadowTeam ? "bg-purple-50 text-purple-700 border-purple-200" : "bg-blue-50 text-blue-700 border-blue-200")}>
+                            isShadowTeam ? "bg-purple-50 text-purple-700 border-purple-200" : "bg-blue-50 text-blue-700 border-blue-200")}>
 
-                        {teamLabel}
+                            {teamLabel}
 
-                      </span>
+                          </span>
 
-                    </div>
+                        </div>
 
-                  </div>
+                      </div>
 
-                  {isSel && <Check className="h-4 w-4 text-primary" />}
+                      {isSel && <Check className="h-4 w-4 text-primary" />}
 
-                </button>
+                    </button>
 
-              </li>
+                  </li>
 
-            );
+                );
 
-          })}
+              })}
 
-          {visible.length === 0 && <li className="px-3 py-6 text-center text-xs text-muted-foreground">No match</li>}
+              {visible.length === 0 && <li className="px-3 py-6 text-center text-xs text-muted-foreground">No match</li>}
 
-        </ul>
+            </ul>
 
-        </>
+          </>
 
         )}
 
@@ -12868,7 +13094,7 @@ function publishTeamLeadsToOverview(
 
   }
 
-  void fetchProjectTeamMembers(projectId).then(onLeadershipSaved).catch(() => {});
+  void fetchProjectTeamMembers(projectId).then(onLeadershipSaved).catch(() => { });
 
 }
 
@@ -13512,21 +13738,21 @@ function DhTeamTab({
         </div>
 
         {!readOnly && (
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowRequestsModal(true)}
-            className="inline-flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs font-medium text-foreground hover:bg-muted"
-          >
-            <Eye className="h-3.5 w-3.5" /> View Requests
-          </button>
-          <button
-            onClick={() => setShowAddModal(true)}
-            className="inline-flex items-center gap-2 rounded-lg bg-primary px-3 py-2 text-xs font-medium text-primary-foreground hover:bg-primary/90"
-          >
-            <Plus className="h-3.5 w-3.5" /> Add Team Member
-          </button>
-        </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowRequestsModal(true)}
+              className="inline-flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs font-medium text-foreground hover:bg-muted"
+            >
+              <Eye className="h-3.5 w-3.5" /> View Requests
+            </button>
+            <button
+              onClick={() => setShowAddModal(true)}
+              className="inline-flex items-center gap-2 rounded-lg bg-primary px-3 py-2 text-xs font-medium text-primary-foreground hover:bg-primary/90"
+            >
+              <Plus className="h-3.5 w-3.5" /> Add Team Member
+            </button>
+          </div>
         )}
 
       </div>
@@ -13580,343 +13806,343 @@ function DhTeamTab({
 
               return (
 
-              <tr key={r.person.id} className={cn("hover:bg-accent/30", (isTransferred || isNotWorking) && "opacity-60 bg-muted/20")}>
+                <tr key={r.person.id} className={cn("hover:bg-accent/30", (isTransferred || isNotWorking) && "opacity-60 bg-muted/20")}>
 
-                <td className="px-4 py-3">
+                  <td className="px-4 py-3">
 
-                  <div className="flex items-center gap-2.5">
+                    <div className="flex items-center gap-2.5">
 
-                    <Avatar name={r.person.name} size={28} />
+                      <Avatar name={r.person.name} size={28} />
 
-                    <div>
+                      <div>
 
-                      <div className="flex items-center gap-1.5 text-sm font-semibold leading-tight">
+                        <div className="flex items-center gap-1.5 text-sm font-semibold leading-tight">
 
-                        {r.person.name}
+                          {r.person.name}
 
-                        {isTransferred && (
-                          <span className="inline-flex items-center gap-0.5 rounded-full border border-muted-foreground/30 bg-muted px-1.5 py-0 text-[10px] font-semibold text-muted-foreground">
-                            Transferred
-                          </span>
-                        )}
+                          {isTransferred && (
+                            <span className="inline-flex items-center gap-0.5 rounded-full border border-muted-foreground/30 bg-muted px-1.5 py-0 text-[10px] font-semibold text-muted-foreground">
+                              Transferred
+                            </span>
+                          )}
 
-                        {isNotWorking && (
-                          <span className="inline-flex items-center rounded-full border border-muted-foreground/30 bg-muted px-1.5 py-0 text-[10px] font-semibold text-muted-foreground">
-                            Not currently working
-                          </span>
-                        )}
+                          {isNotWorking && (
+                            <span className="inline-flex items-center rounded-full border border-muted-foreground/30 bg-muted px-1.5 py-0 text-[10px] font-semibold text-muted-foreground">
+                              Not currently working
+                            </span>
+                          )}
 
-                        {managerLabel && (
+                          {managerLabel && (
 
-                          <span className="inline-flex items-center gap-0.5 rounded-full border border-primary/30 bg-primary/10 px-1.5 py-0 text-[10px] font-semibold text-primary">
+                            <span className="inline-flex items-center gap-0.5 rounded-full border border-primary/30 bg-primary/10 px-1.5 py-0 text-[10px] font-semibold text-primary">
 
-                            <Crown className="h-2.5 w-2.5" /> {managerLabel}
+                              <Crown className="h-2.5 w-2.5" /> {managerLabel}
 
-                          </span>
+                            </span>
 
-                        )}
+                          )}
 
-                        {teamTab === "project" && !managerLabel && teamLeadIds.has(r.person.id) && (
+                          {teamTab === "project" && !managerLabel && teamLeadIds.has(r.person.id) && (
 
-                          <span className="inline-flex items-center gap-0.5 rounded-full border border-primary/30 bg-primary/10 px-1.5 py-0 text-[10px] font-semibold text-primary">
+                            <span className="inline-flex items-center gap-0.5 rounded-full border border-primary/30 bg-primary/10 px-1.5 py-0 text-[10px] font-semibold text-primary">
 
-                            <Crown className="h-2.5 w-2.5" /> Team Lead
+                              <Crown className="h-2.5 w-2.5" /> Team Lead
 
-                          </span>
+                            </span>
 
-                        )}
+                          )}
+
+                        </div>
+
+                        <div className="text-[11px] text-muted-foreground leading-tight">{r.person.role}</div>
 
                       </div>
 
-                      <div className="text-[11px] text-muted-foreground leading-tight">{r.person.role}</div>
-
                     </div>
 
-                  </div>
+                  </td>
 
-                </td>
+                  {/* Department — center */}
 
-                {/* Department — center */}
+                  <td className="px-3 py-3 text-center text-sm align-middle">
 
-                <td className="px-3 py-3 text-center text-sm align-middle">
+                    {teamTab === "project" && "department" in r && r.department
 
-                  {teamTab === "project" && "department" in r && r.department
+                      ? r.department
 
-                    ? r.department
+                      : getDept(r.person)}
 
-                    : getDept(r.person)}
+                  </td>
 
-                </td>
+                  {/* Sub Department — center */}
 
-                {/* Sub Department — center */}
+                  <td className="px-3 py-3 text-center text-sm text-muted-foreground align-middle">
 
-                <td className="px-3 py-3 text-center text-sm text-muted-foreground align-middle">
+                    {teamTab === "project" && "subDepartment" in r && r.subDepartment
 
-                  {teamTab === "project" && "subDepartment" in r && r.subDepartment
+                      ? r.subDepartment
 
-                    ? r.subDepartment
+                      : getSubDept(r.person)}
 
-                    : getSubDept(r.person)}
+                  </td>
 
-                </td>
+                  {/* Allocation Duration — center, monospaced */}
 
-                {/* Allocation Duration — center, monospaced */}
+                  <td className="px-3 py-3 text-center text-xs text-muted-foreground align-middle whitespace-nowrap">{allocationLabel}</td>
 
-                <td className="px-3 py-3 text-center text-xs text-muted-foreground align-middle whitespace-nowrap">{allocationLabel}</td>
+                  {/* Billability — center pill */}
 
-                {/* Billability — center pill */}
+                  <td className="px-3 py-3 text-center align-middle">
 
-                <td className="px-3 py-3 text-center align-middle">
+                    <span className={cn(
 
-                  <span className={cn(
+                      "inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-medium",
 
-                    "inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-medium",
+                      r.billability === "Billable"
 
-                    r.billability === "Billable"
+                        ? "bg-success/10 border-success/30 text-success"
 
-                      ? "bg-success/10 border-success/30 text-success"
+                        : "bg-muted border-border text-muted-foreground"
 
-                      : "bg-muted border-border text-muted-foreground"
+                    )}>
 
-                  )}>
+                      {r.billability}
 
-                    {r.billability}
+                    </span>
 
-                  </span>
+                  </td>
 
-                </td>
+                  {/* Resource Type — center pill */}
 
-                {/* Resource Type — center pill */}
+                  <td className="px-3 py-3 text-center align-middle">
 
-                <td className="px-3 py-3 text-center align-middle">
+                    <span className={cn(
 
-                  <span className={cn(
+                      "inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-medium",
 
-                    "inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-medium",
+                      r.resourceType === "Dedicated"
 
-                    r.resourceType === "Dedicated"
+                        ? "bg-primary/10 border-primary/30 text-primary"
 
-                      ? "bg-primary/10 border-primary/30 text-primary"
+                        : "bg-info/10 border-info/30 text-info"
 
-                      : "bg-info/10 border-info/30 text-info"
+                    )}>
 
-                  )}>
+                      {r.resourceType}
 
-                    {r.resourceType}
+                    </span>
 
-                  </span>
+                  </td>
 
-                </td>
+                  {/* Actions — center */}
 
-                {/* Actions — center */}
+                  <td className="px-3 py-3 text-center align-middle">
 
-                <td className="px-3 py-3 text-center align-middle">
+                    <div className="inline-flex items-center gap-1">
 
-                  <div className="inline-flex items-center gap-1">
+                      <button title={actionsLocked ? "Assigned from WBS Project Allocation" : "View"} disabled={actionsLocked} onClick={() => setAction({ type: "view", person: r.person })}
 
-                    <button title={actionsLocked ? "Assigned from WBS Project Allocation" : "View"} disabled={actionsLocked} onClick={() => setAction({ type: "view", person: r.person })}
+                        className={cn("rounded-md border border-input bg-card p-1.5 hover:bg-accent", actionsLocked && "cursor-not-allowed opacity-40 hover:bg-card")}><Eye className="h-3.5 w-3.5" /></button>
 
-                      className={cn("rounded-md border border-input bg-card p-1.5 hover:bg-accent", actionsLocked && "cursor-not-allowed opacity-40 hover:bg-card")}><Eye className="h-3.5 w-3.5" /></button>
+                      {!readOnly && (
 
-                    {!readOnly && (
+                        <>
 
-                    <>
+                          <button title={actionsLocked ? "Assigned from WBS Project Allocation" : "Edit"} disabled={actionsLocked} onClick={() => setAction({ type: "edit", person: r.person })}
 
-                    <button title={actionsLocked ? "Assigned from WBS Project Allocation" : "Edit"} disabled={actionsLocked} onClick={() => setAction({ type: "edit", person: r.person })}
+                            className={cn("rounded-md border border-input bg-card p-1.5 hover:bg-accent", actionsLocked && "cursor-not-allowed opacity-40 hover:bg-card")}><Pencil className="h-3.5 w-3.5" /></button>
 
-                      className={cn("rounded-md border border-input bg-card p-1.5 hover:bg-accent", actionsLocked && "cursor-not-allowed opacity-40 hover:bg-card")}><Pencil className="h-3.5 w-3.5" /></button>
+                          <button title={actionsLocked ? "Assigned from WBS Project Allocation" : "Remove"} disabled={actionsLocked} onClick={() => setAction({ type: "remove", person: r.person })}
 
-                    <button title={actionsLocked ? "Assigned from WBS Project Allocation" : "Remove"} disabled={actionsLocked} onClick={() => setAction({ type: "remove", person: r.person })}
-
-                      className={cn("rounded-md border border-input bg-card p-1.5 text-destructive hover:bg-destructive/10", actionsLocked && "cursor-not-allowed opacity-40 hover:bg-card")}><Trash2 className="h-3.5 w-3.5" /></button>
-
-                    <button
-
-                      title={actionsLocked ? "Assigned from WBS Project Allocation" : "More"}
-
-                      disabled={actionsLocked}
-
-                      onClick={(e) => {
-
-                        if (menuOpen === r.person.id) {
-
-                          setMenuOpen(null);
-
-                          setMenuPos(null);
-
-                          return;
-
-                        }
-
-                        const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-
-                        const menuWidth = 192;
-
-                        const menuHeight = teamTab === "project" && isWbsCreated ? 168 : 132;
-
-                        const openUp = rect.bottom + menuHeight > window.innerHeight - 8;
-
-                        const top = openUp ? Math.max(8, rect.top - menuHeight - 4) : rect.bottom + 4;
-
-                        const left = Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8));
-
-                        setMenuPos({ top, left });
-
-                        setMenuOpen(r.person.id);
-
-                      }}
-
-                      className={cn("rounded-md border border-input bg-card p-1.5 hover:bg-accent", actionsLocked && "cursor-not-allowed opacity-40 hover:bg-card")}
-
-                    >
-
-                      <MoreHorizontal className="h-3.5 w-3.5" />
-
-                    </button>
-
-                    </>
-
-                    )}
-
-                    {menuOpen === r.person.id && menuPos && !actionsLocked && (
-
-                      <div
-
-                        className="fixed z-[9999] w-48 overflow-hidden rounded-md border border-border bg-card shadow-lg"
-
-                        style={{ top: menuPos.top, left: menuPos.left }}
-
-                        onMouseLeave={() => { setMenuOpen(null); setMenuPos(null); }}
-
-                      >
-
-                        {teamTab === "project" && isWbsCreated && (
+                            className={cn("rounded-md border border-input bg-card p-1.5 text-destructive hover:bg-destructive/10", actionsLocked && "cursor-not-allowed opacity-40 hover:bg-card")}><Trash2 className="h-3.5 w-3.5" /></button>
 
                           <button
 
-                            onClick={async () => {
+                            title={actionsLocked ? "Assigned from WBS Project Allocation" : "More"}
 
-                              setMenuOpen(null);
+                            disabled={actionsLocked}
 
-                              setMenuPos(null);
+                            onClick={(e) => {
 
-                              const isLead = teamLeadIds.has(r.person.id);
+                              if (menuOpen === r.person.id) {
 
-                              if (useApiTeam && apiTeamRows) {
+                                setMenuOpen(null);
 
-                                const row = apiTeamRows.find((x) => x.person.id === r.person.id);
-
-                                if (!row?.memberId) return;
-
-                                try {
-
-                                  const updated = await apiUpdateProjectTeamMember(project.id, row.memberId, {
-
-                                    isTeamLead: !isLead,
-
-                                  });
-
-                                  const nextRows = (apiTeamRows ?? []).map((x) =>
-
-                                    x.memberId === updated.id ? mapApiTeamMemberToRow(updated) : x,
-
-                                  );
-
-                                  setApiTeamRows(nextRows);
-
-                                  publishTeamLeadsToOverview(project.id, nextRows, onLeadershipSaved);
-
-                                  toast.success(
-
-                                    isLead ? "Team Lead removed" : "Team Lead assigned",
-
-                                    { description: r.person.name },
-
-                                  );
-
-                                } catch (err) {
-
-                                  toast.error("Could not update Team Lead", {
-
-                                    description: err instanceof Error ? err.message : "API error",
-
-                                  });
-
-                                }
+                                setMenuPos(null);
 
                                 return;
 
                               }
 
-                              const current = snapshot.leadershipAssignments[project.id]?.tlIds ?? [];
+                              const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
 
-                              const next = current.includes(r.person.id)
+                              const menuWidth = 192;
 
-                                ? current.filter((id) => id !== r.person.id)
+                              const menuHeight = teamTab === "project" && isWbsCreated ? 168 : 132;
 
-                                : [...current, r.person.id];
+                              const openUp = rect.bottom + menuHeight > window.innerHeight - 8;
 
-                              dhStore.updateLeadershipAssignment(project.id, "Team Lead", next, [{
+                              const top = openUp ? Math.max(8, rect.top - menuHeight - 4) : rect.bottom + 4;
 
-                                id: r.person.id,
+                              const left = Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8));
 
-                                name: r.person.name,
+                              setMenuPos({ top, left });
 
-                                role: r.person.role,
-
-                                email: r.person.email || "",
-
-                              }]);
-
-                              toast.success(
-
-                                current.includes(r.person.id) ? "Team Lead removed" : "Team Lead assigned",
-
-                                { description: r.person.name },
-
-                              );
+                              setMenuOpen(r.person.id);
 
                             }}
 
-                            className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs hover:bg-accent"
+                            className={cn("rounded-md border border-input bg-card p-1.5 hover:bg-accent", actionsLocked && "cursor-not-allowed opacity-40 hover:bg-card")}
 
                           >
 
-                            <Crown className="h-3.5 w-3.5 text-muted-foreground" />
-
-                            {teamLeadIds.has(r.person.id) ? "Remove Team Lead" : "Set as Team Lead"}
+                            <MoreHorizontal className="h-3.5 w-3.5" />
 
                           </button>
 
-                        )}
+                        </>
 
-                        {[
+                      )}
 
-                          { k: "feedback", label: "Give Feedback", icon: MessageSquare },
+                      {menuOpen === r.person.id && menuPos && !actionsLocked && (
 
-                          { k: "request", label: "Request Feedback", icon: Send },
+                        <div
 
-                        ].map((o) => (
+                          className="fixed z-[9999] w-48 overflow-hidden rounded-md border border-border bg-card shadow-lg"
 
-                          <button key={o.k} onClick={() => { setMenuOpen(null); setMenuPos(null); setAction({ type: o.k as ActionType, person: r.person }); }}
+                          style={{ top: menuPos.top, left: menuPos.left }}
 
-                            className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs hover:bg-accent">
+                          onMouseLeave={() => { setMenuOpen(null); setMenuPos(null); }}
 
-                            <o.icon className="h-3.5 w-3.5 text-muted-foreground" /> {o.label}
+                        >
 
-                          </button>
+                          {teamTab === "project" && isWbsCreated && (
 
-                        ))}
+                            <button
 
-                      </div>
+                              onClick={async () => {
 
-                    )}
+                                setMenuOpen(null);
 
-                  </div>
+                                setMenuPos(null);
 
-                </td>
+                                const isLead = teamLeadIds.has(r.person.id);
 
-              </tr>
+                                if (useApiTeam && apiTeamRows) {
+
+                                  const row = apiTeamRows.find((x) => x.person.id === r.person.id);
+
+                                  if (!row?.memberId) return;
+
+                                  try {
+
+                                    const updated = await apiUpdateProjectTeamMember(project.id, row.memberId, {
+
+                                      isTeamLead: !isLead,
+
+                                    });
+
+                                    const nextRows = (apiTeamRows ?? []).map((x) =>
+
+                                      x.memberId === updated.id ? mapApiTeamMemberToRow(updated) : x,
+
+                                    );
+
+                                    setApiTeamRows(nextRows);
+
+                                    publishTeamLeadsToOverview(project.id, nextRows, onLeadershipSaved);
+
+                                    toast.success(
+
+                                      isLead ? "Team Lead removed" : "Team Lead assigned",
+
+                                      { description: r.person.name },
+
+                                    );
+
+                                  } catch (err) {
+
+                                    toast.error("Could not update Team Lead", {
+
+                                      description: err instanceof Error ? err.message : "API error",
+
+                                    });
+
+                                  }
+
+                                  return;
+
+                                }
+
+                                const current = snapshot.leadershipAssignments[project.id]?.tlIds ?? [];
+
+                                const next = current.includes(r.person.id)
+
+                                  ? current.filter((id) => id !== r.person.id)
+
+                                  : [...current, r.person.id];
+
+                                dhStore.updateLeadershipAssignment(project.id, "Team Lead", next, [{
+
+                                  id: r.person.id,
+
+                                  name: r.person.name,
+
+                                  role: r.person.role,
+
+                                  email: r.person.email || "",
+
+                                }]);
+
+                                toast.success(
+
+                                  current.includes(r.person.id) ? "Team Lead removed" : "Team Lead assigned",
+
+                                  { description: r.person.name },
+
+                                );
+
+                              }}
+
+                              className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs hover:bg-accent"
+
+                            >
+
+                              <Crown className="h-3.5 w-3.5 text-muted-foreground" />
+
+                              {teamLeadIds.has(r.person.id) ? "Remove Team Lead" : "Set as Team Lead"}
+
+                            </button>
+
+                          )}
+
+                          {[
+
+                            { k: "feedback", label: "Give Feedback", icon: MessageSquare },
+
+                            { k: "request", label: "Request Feedback", icon: Send },
+
+                          ].map((o) => (
+
+                            <button key={o.k} onClick={() => { setMenuOpen(null); setMenuPos(null); setAction({ type: o.k as ActionType, person: r.person }); }}
+
+                              className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs hover:bg-accent">
+
+                              <o.icon className="h-3.5 w-3.5 text-muted-foreground" /> {o.label}
+
+                            </button>
+
+                          ))}
+
+                        </div>
+
+                      )}
+
+                    </div>
+
+                  </td>
+
+                </tr>
 
               );
 
@@ -14364,7 +14590,7 @@ function TeamActionModal({
 
 
 
-    const [workload, setWorkload] = useState<EmployeeWorkloadDto | null>(null);
+  const [workload, setWorkload] = useState<EmployeeWorkloadDto | null>(null);
   const [loadingWorkload, setLoadingWorkload] = useState(false);
 
   useEffect(() => {
@@ -14614,15 +14840,15 @@ function TeamActionModal({
 
                 : {
 
-                    billability: editState.billability,
+                  billability: editState.billability,
 
-                    resourceType: editState.resourceType,
+                  resourceType: editState.resourceType,
 
-                    duration: editState.duration,
+                  duration: editState.duration,
 
-                    ...(canSetTeamLead ? { isTeamLead: editState.asTeamLead } : {}),
+                  ...(canSetTeamLead ? { isTeamLead: editState.asTeamLead } : {}),
 
-                  }
+                }
 
               )}
 
@@ -15218,17 +15444,17 @@ function AddTeamMemberModal({
 
       ? {
 
-          id: selectedCandidate.id,
+        id: selectedCandidate.id,
 
-          name: selectedCandidate.fullName,
+        name: selectedCandidate.fullName,
 
-          role: selectedCandidate.role || selectedCandidate.designation || "Team Member",
+        role: selectedCandidate.role || selectedCandidate.designation || "Team Member",
 
-          avatar: selectedCandidate.fullName.slice(0, 2).toUpperCase(),
+        avatar: selectedCandidate.fullName.slice(0, 2).toUpperCase(),
 
-          email: selectedCandidate.workEmail,
+        email: selectedCandidate.workEmail,
 
-        }
+      }
 
       : getPerson(selectedPersonId);
 
@@ -15522,15 +15748,15 @@ function AddTeamMemberModal({
 
         </Field>
 
-          {teamType === "project" && (
-            <p className="mt-2 text-xs text-muted-foreground">
-              {isDirectReportCandidate
-                ? "This resource reports directly to you. They will be added to the project team immediately without additional approval (PMO will be notified)."
-                : dedicatedElsewhere
-                  ? `This person is Dedicated on ${dedicatedElsewhere.projectName}. Approval is requested from their Reporting Manager (PMO will be notified).`
-                  : "Approval is requested from this person's Reporting Manager. PMO receives a notification of the request only."}
-            </p>
-          )}
+        {teamType === "project" && (
+          <p className="mt-2 text-xs text-muted-foreground">
+            {isDirectReportCandidate
+              ? "This resource reports directly to you. They will be added to the project team immediately without additional approval (PMO will be notified)."
+              : dedicatedElsewhere
+                ? `This person is Dedicated on ${dedicatedElsewhere.projectName}. Approval is requested from their Reporting Manager (PMO will be notified).`
+                : "Approval is requested from this person's Reporting Manager. PMO receives a notification of the request only."}
+          </p>
+        )}
 
 
 
@@ -15649,10 +15875,10 @@ function ProjectAllocationRequestsModal({
                     statusNormalized === "Approved"
                       ? "bg-success/10 border-success/30 text-success"
                       : statusNormalized === "Rejected"
-                      ? "bg-destructive/10 border-destructive/30 text-destructive"
-                      : statusNormalized === "Hold" || statusNormalized === "Request Changes"
-                      ? "bg-amber-500/10 border-amber-500/30 text-amber-600 dark:text-amber-400"
-                      : "bg-muted border-border text-muted-foreground";
+                        ? "bg-destructive/10 border-destructive/30 text-destructive"
+                        : statusNormalized === "Hold" || statusNormalized === "Request Changes"
+                          ? "bg-amber-500/10 border-amber-500/30 text-amber-600 dark:text-amber-400"
+                          : "bg-muted border-border text-muted-foreground";
 
                   let latestComment = "";
                   if (req.commentsJson) {
@@ -15662,7 +15888,7 @@ function ProjectAllocationRequestsModal({
                         const last = comments[comments.length - 1];
                         latestComment = last.text || last.comment || "";
                       }
-                    } catch {}
+                    } catch { }
                   }
                   if (!latestComment && (req as any).historyJson) {
                     try {
@@ -15671,7 +15897,7 @@ function ProjectAllocationRequestsModal({
                         const last = hist[hist.length - 1];
                         latestComment = last.comment || last.details || last.action || "";
                       }
-                    } catch {}
+                    } catch { }
                   }
 
                   return (
@@ -16343,11 +16569,11 @@ function HealthAlertsPanel({ alerts: _initialAlerts, project }: { alerts?: DhAle
 
           alert.status?.toLowerCase() === "resolved" ? "resolved" :
 
-          alert.status?.toLowerCase() === "closed" ? "Closed" :
+            alert.status?.toLowerCase() === "closed" ? "Closed" :
 
-          alert.status?.toLowerCase() === "acknowledged" ? "acknowledged" :
+              alert.status?.toLowerCase() === "acknowledged" ? "acknowledged" :
 
-          alert.status;
+                alert.status;
 
 
 
@@ -17021,20 +17247,20 @@ function HealthEscalationsPanel({ project }: { project: Project; escalations?: a
                 priority === "Critical"
                   ? "bg-red-50 text-red-700 border-red-200"
                   : priority === "High"
-                  ? "bg-amber-50 text-amber-700 border-amber-200"
-                  : "bg-blue-50 text-blue-700 border-blue-200";
+                    ? "bg-amber-50 text-amber-700 border-amber-200"
+                    : "bg-blue-50 text-blue-700 border-blue-200";
 
               const s = (esc.status || "").toLowerCase().trim();
               const statusTone =
                 s === "resolved" || s === "closed" || s === "solved"
                   ? "bg-emerald-50 text-emerald-700 border-emerald-200"
                   : s === "waiting for customer" || s === "waiting customer"
-                  ? "bg-purple-50 text-purple-700 border-purple-200"
-                  : s === "in progress"
-                  ? "bg-blue-50 text-blue-700 border-blue-200"
-                  : s === "acknowledged"
-                  ? "bg-sky-50 text-sky-700 border-sky-200"
-                  : "bg-orange-50 text-orange-700 border-orange-200";
+                    ? "bg-purple-50 text-purple-700 border-purple-200"
+                    : s === "in progress"
+                      ? "bg-blue-50 text-blue-700 border-blue-200"
+                      : s === "acknowledged"
+                        ? "bg-sky-50 text-sky-700 border-sky-200"
+                        : "bg-orange-50 text-orange-700 border-orange-200";
 
               const escalationIdDisplay = `ESC-${esc.id.slice(0, 8).toUpperCase()}`;
 
@@ -17449,17 +17675,17 @@ function HealthEscalationsPanel({ project }: { project: Project; escalations?: a
 
                           : s === "waiting for customer" || s === "waiting customer"
 
-                          ? "bg-purple-50 text-purple-700 border-purple-200"
+                            ? "bg-purple-50 text-purple-700 border-purple-200"
 
-                          : s === "in progress"
+                            : s === "in progress"
 
-                          ? "bg-blue-50 text-blue-700 border-blue-200"
+                              ? "bg-blue-50 text-blue-700 border-blue-200"
 
-                          : s === "acknowledged"
+                              : s === "acknowledged"
 
-                          ? "bg-sky-50 text-sky-700 border-sky-200"
+                                ? "bg-sky-50 text-sky-700 border-sky-200"
 
-                          : "bg-orange-50 text-orange-700 border-orange-200";
+                                : "bg-orange-50 text-orange-700 border-orange-200";
 
                       return (
 
@@ -18185,14 +18411,14 @@ function AdditionalRequirementsPanel({ requirements, project, clientName, canMan
                   const raw = JSON.parse(r.commentsJson);
                   if (Array.isArray(raw)) parsedComments = raw;
                 }
-              } catch {}
+              } catch { }
               let parsedHistory: any[] = [];
               try {
                 if (r.historyJson) {
                   const raw = JSON.parse(r.historyJson);
                   if (Array.isArray(raw)) parsedHistory = raw.flat(Infinity);
                 }
-              } catch {}
+              } catch { }
               return {
                 id: r.id,
                 projectId: r.projectId,
@@ -18309,14 +18535,14 @@ function AdditionalRequirementsPanel({ requirements, project, clientName, canMan
                 const raw = JSON.parse(r.commentsJson);
                 if (Array.isArray(raw)) parsedComments = raw;
               }
-            } catch {}
+            } catch { }
             let parsedHistory: any[] = [];
             try {
               if (r.historyJson) {
                 const raw = JSON.parse(r.historyJson);
                 if (Array.isArray(raw)) parsedHistory = raw.flat(Infinity);
               }
-            } catch {}
+            } catch { }
             return {
               id: r.id,
               projectId: r.projectId,
@@ -18795,14 +19021,14 @@ function RequirementDetailsModal({ requirement, onClose, canManage = true }: { r
                 const raw = JSON.parse(match.commentsJson);
                 if (Array.isArray(raw)) parsedComments = raw;
               }
-            } catch {}
+            } catch { }
             let parsedHistory: any[] = [];
             try {
               if (match.historyJson) {
                 const raw = JSON.parse(match.historyJson);
                 if (Array.isArray(raw)) parsedHistory = raw.flat(Infinity);
               }
-            } catch {}
+            } catch { }
             dhStore.mergeRequirements([{
               id: match.id,
               projectId: match.projectId,
@@ -18842,14 +19068,14 @@ function RequirementDetailsModal({ requirement, onClose, canManage = true }: { r
               const raw = JSON.parse(updated.commentsJson);
               if (Array.isArray(raw)) parsedComments = raw;
             }
-          } catch {}
+          } catch { }
           let parsedHistory: any[] = [];
           try {
             if (updated.historyJson) {
               const raw = JSON.parse(updated.historyJson);
               if (Array.isArray(raw)) parsedHistory = raw.flat(Infinity);
             }
-          } catch {}
+          } catch { }
           dhStore.mergeRequirements([{
             id: updated.id,
             projectId: updated.projectId,
@@ -19009,6 +19235,10 @@ function RequirementDetailsModal({ requirement, onClose, canManage = true }: { r
             {/* History log in the thread */}
 
             <div className="border-t border-border pt-3 mt-4">
+
+              <h5 className="font-semibold text-xs text-muted-foreground uppercase tracking-wide mb-2">Requirement History</h5>
+
+              <ol className="relative ml-2 space-y-2 border-l border-border pl-4 text-xs text-muted-foreground">
 
                 {req.history.map((h: { status: RequirementStatus; at: string; updatedBy: string; updatedByName: string }, idx: number) => (
 
@@ -19893,9 +20123,9 @@ function getClientInfo(clientId: string, clientProp?: Client | null, subVentureN
 
     ? client.subVentures?.find(
 
-        (sv: any) => sv.name.trim().toLowerCase() === svName.toLowerCase() || sv.id === svName
+      (sv: any) => sv.name.trim().toLowerCase() === svName.toLowerCase() || sv.id === svName
 
-      )
+    )
 
     : client.subVentures?.[0];
 
@@ -20654,9 +20884,9 @@ function WbsPrerequisiteSection({
 
                   subVentureContacts.slice(0, 3).length === 1 ? "grid-cols-1 max-w-sm" :
 
-                  subVentureContacts.slice(0, 3).length === 2 ? "grid-cols-1 sm:grid-cols-2" :
+                    subVentureContacts.slice(0, 3).length === 2 ? "grid-cols-1 sm:grid-cols-2" :
 
-                  "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3"
+                      "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3"
 
                 )}>
 
@@ -20710,63 +20940,65 @@ function WbsPrerequisiteSection({
 
           {!isSales && (
 
-          <div className="lg:col-span-5 xl:col-span-4 rounded-lg border border-border bg-card p-3.5 space-y-3 shadow-xs flex flex-col justify-between h-full">
+            <div className="lg:col-span-5 xl:col-span-4 rounded-lg border border-border bg-card p-3.5 space-y-3 shadow-xs flex flex-col justify-between h-full">
 
-            <div className="space-y-3">
+              <div className="space-y-3">
 
-              <div className="flex items-center gap-2 border-b border-border pb-2">
+                <div className="flex items-center gap-2 border-b border-border pb-2">
 
-                <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-purple-500/20 text-xs font-semibold text-purple-600">2</span>
+                  <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-purple-500/20 text-xs font-semibold text-purple-600">2</span>
 
-                <h4 className="text-xs font-bold text-foreground">Project Allocation</h4>
-
-              </div>
-
-
-
-              <div className="space-y-2.5 text-xs leading-relaxed">
-
-                <div>
-
-                  <p className="font-bold text-muted-foreground uppercase text-[10px] mb-1">Assigned Project Managers</p>
-
-                  <div className="flex flex-wrap gap-1.5" key={`pm-${Object.keys(knownPeople).length}`}>
-
-                    {assignedProjectManagers.map((person) => (
-
-                      <span key={person.employeeId} className="inline-flex items-center gap-1 rounded-full border border-border bg-primary/10 px-2 py-0.5 font-medium text-[11px]">
-
-                        <Avatar name={person.name} size={14} /> {person.name}
-
-                      </span>
-
-                    ))}
-
-                    {assignedProjectManagers.length === 0 && <span className="text-muted-foreground italic text-[11px]">No PM assigned yet</span>}
-
-                  </div>
+                  <h4 className="text-xs font-bold text-foreground">Project Allocation</h4>
 
                 </div>
 
 
 
-                <div>
+                <div className="space-y-2.5 text-xs leading-relaxed">
 
-                  <p className="font-bold text-muted-foreground uppercase text-[10px] mb-1">Assigned Senior PMs</p>
+                  <div>
 
-                  <div className="flex flex-wrap gap-1.5" key={`spm-${Object.keys(knownPeople).length}`}>
+                    <p className="font-bold text-muted-foreground uppercase text-[10px] mb-1">Assigned Project Managers</p>
 
-                    {assignedSeniorProjectManagers.map((person) => (
+                    <div className="flex flex-wrap gap-1.5" key={`pm-${Object.keys(knownPeople).length}`}>
 
-                      <span key={person.employeeId} className="inline-flex items-center gap-1 rounded-full border border-border bg-primary/10 px-2 py-0.5 font-medium text-[11px]">
+                      {assignedProjectManagers.map((person) => (
 
-                        <Avatar name={person.name} size={14} /> {person.name}
+                        <span key={person.employeeId} className="inline-flex items-center gap-1 rounded-full border border-border bg-primary/10 px-2 py-0.5 font-medium text-[11px]">
 
-                      </span>
+                          <Avatar name={person.name} size={14} /> {person.name}
 
-                    ))}
+                        </span>
 
-                    {assignedSeniorProjectManagers.length === 0 && <span className="text-muted-foreground italic text-[11px]">No Senior PM assigned yet</span>}
+                      ))}
+
+                      {assignedProjectManagers.length === 0 && <span className="text-muted-foreground italic text-[11px]">No PM assigned yet</span>}
+
+                    </div>
+
+                  </div>
+
+
+
+                  <div>
+
+                    <p className="font-bold text-muted-foreground uppercase text-[10px] mb-1">Assigned Senior PMs</p>
+
+                    <div className="flex flex-wrap gap-1.5" key={`spm-${Object.keys(knownPeople).length}`}>
+
+                      {assignedSeniorProjectManagers.map((person) => (
+
+                        <span key={person.employeeId} className="inline-flex items-center gap-1 rounded-full border border-border bg-primary/10 px-2 py-0.5 font-medium text-[11px]">
+
+                          <Avatar name={person.name} size={14} /> {person.name}
+
+                        </span>
+
+                      ))}
+
+                      {assignedSeniorProjectManagers.length === 0 && <span className="text-muted-foreground italic text-[11px]">No Senior PM assigned yet</span>}
+
+                    </div>
 
                   </div>
 
@@ -20774,73 +21006,71 @@ function WbsPrerequisiteSection({
 
               </div>
 
-            </div>
 
 
+              <div className="space-y-2 pt-2 border-t border-border/50">
 
-            <div className="space-y-2 pt-2 border-t border-border/50">
+                <div className="flex gap-2">
 
-              <div className="flex gap-2">
+                  <button
 
-                <button
+                    onClick={() => setAssignModalMode("pm")}
 
-                  onClick={() => setAssignModalMode("pm")}
+                    disabled={!canShowAssignment || effectiveReadOnly}
 
-                  disabled={!canShowAssignment || effectiveReadOnly}
+                    className={cn(
 
-                  className={cn(
+                      "flex-1 inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors",
 
-                    "flex-1 inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors",
+                      canShowAssignment && !effectiveReadOnly
 
-                    canShowAssignment && !effectiveReadOnly
+                        ? "bg-primary text-primary-foreground hover:bg-primary/90"
 
-                      ? "bg-primary text-primary-foreground hover:bg-primary/90"
+                        : "bg-muted text-muted-foreground cursor-not-allowed border border-border"
 
-                      : "bg-muted text-muted-foreground cursor-not-allowed border border-border"
+                    )}
 
-                  )}
+                  >
 
-                >
+                    <UserPlus className="h-3.5 w-3.5" /> Assign PM
 
-                  <UserPlus className="h-3.5 w-3.5" /> Assign PM
+                  </button>
 
-                </button>
+                  <button
 
-                <button
+                    onClick={() => setAssignModalMode("spm")}
 
-                  onClick={() => setAssignModalMode("spm")}
+                    disabled={!canShowAssignment || effectiveReadOnly}
 
-                  disabled={!canShowAssignment || effectiveReadOnly}
+                    className={cn(
 
-                  className={cn(
+                      "flex-1 inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors",
 
-                    "flex-1 inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors",
+                      canShowAssignment && !effectiveReadOnly
 
-                    canShowAssignment && !effectiveReadOnly
+                        ? "bg-primary text-primary-foreground hover:bg-primary/90"
 
-                      ? "bg-primary text-primary-foreground hover:bg-primary/90"
+                        : "bg-muted text-muted-foreground cursor-not-allowed border border-border"
 
-                      : "bg-muted text-muted-foreground cursor-not-allowed border border-border"
+                    )}
 
-                  )}
+                  >
 
-                >
+                    <UserPlus className="h-3.5 w-3.5" /> Assign SPM
 
-                  <UserPlus className="h-3.5 w-3.5" /> Assign SPM
+                  </button>
 
-                </button>
+                </div>
+
+                {!canShowAssignment && (
+
+                  <p className="text-[9px] text-muted-foreground italic text-center">Locked until all service collect &amp; validate prerequisites are validated.</p>
+
+                )}
 
               </div>
 
-              {!canShowAssignment && (
-
-                <p className="text-[9px] text-muted-foreground italic text-center">Locked until all service collect &amp; validate prerequisites are validated.</p>
-
-              )}
-
             </div>
-
-          </div>
 
           )}
 
@@ -20852,75 +21082,75 @@ function WbsPrerequisiteSection({
 
         {!isSales && (
 
-        <div className="grid gap-4 md:grid-cols-3 mb-4">
+          <div className="grid gap-4 md:grid-cols-3 mb-4">
 
-          <div className="md:col-span-4 rounded-lg border border-border bg-card p-4 shadow-sm space-y-3">
+            <div className="md:col-span-4 rounded-lg border border-border bg-card p-4 shadow-sm space-y-3">
 
-            <div className="flex items-center gap-2 border-b border-border pb-2">
+              <div className="flex items-center gap-2 border-b border-border pb-2">
 
-              <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-orange-500/20 text-xs font-semibold text-orange-600">3</span>
+                <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-orange-500/20 text-xs font-semibold text-orange-600">3</span>
 
-              <h4 className="text-sm font-bold text-foreground">Service wise Prerequisite Tracking</h4>
+                <h4 className="text-sm font-bold text-foreground">Service wise Prerequisite Tracking</h4>
 
-            </div>
+              </div>
 
 
 
-            <div className="overflow-x-auto rounded-md border border-border bg-card">
+              <div className="overflow-x-auto rounded-md border border-border bg-card">
 
-              <table className="w-full text-xs">
+                <table className="w-full text-xs">
 
-                <thead className="bg-muted/40 uppercase tracking-wide text-muted-foreground">
+                  <thead className="bg-muted/40 uppercase tracking-wide text-muted-foreground">
 
-                  <tr>
+                    <tr>
 
-                    <th className="px-3 py-2 font-bold text-center">Service Name</th>
+                      <th className="px-3 py-2 font-bold text-center">Service Name</th>
 
-                    <th className="px-3 py-2 font-bold text-center">Collection Status</th>
+                      <th className="px-3 py-2 font-bold text-center">Collection Status</th>
 
-                    <th className="px-3 py-2 font-bold text-center">Validation Status</th>
+                      <th className="px-3 py-2 font-bold text-center">Validation Status</th>
 
-                    {canViewBillingStatus && <th className="px-3 py-2 font-bold text-center">Billing Status</th>}
+                      {canViewBillingStatus && <th className="px-3 py-2 font-bold text-center">Billing Status</th>}
 
-                    <th className="px-3 py-2 font-bold text-center">Ready to Start</th>
+                      <th className="px-3 py-2 font-bold text-center">Ready to Start</th>
 
-                    <th className="px-3 py-2 font-bold text-center">Escalation</th>
+                      <th className="px-3 py-2 font-bold text-center">Escalation</th>
 
-                  </tr>
+                    </tr>
 
-                </thead>
+                  </thead>
 
-                <tbody className="divide-y divide-border">
+                  <tbody className="divide-y divide-border">
 
-                  {servicesList.map((svc) => {
+                    {servicesList.map((svc) => {
 
-                    const wbsSvc = effectiveServices.find((x: any, idx: number) => (x.id ? x.id === svc.serviceId : `svc-${idx}` === svc.serviceId) || (x.serviceName && x.serviceName === svc.serviceName));
+                      const wbsSvc = effectiveServices.find((x: any, idx: number) => (x.id ? x.id === svc.serviceId : `svc-${idx}` === svc.serviceId) || (x.serviceName && x.serviceName === svc.serviceName));
 
-                    const isResourceContractType = isResourceContract(project.contractType || (project as any).wbsDetails?.contractType);
+                      const isResourceContractType = isResourceContract(project.contractType || (project as any).wbsDetails?.contractType);
 
-                    const isResourceDept = wbsSvc ? (DEPT_GROUPS[wbsSvc.department] === "Resource" || wbsSvc.serviceModel === "NA" || isResourceContractType) : isResourceContractType;
+                      const isResourceDept = wbsSvc ? (DEPT_GROUPS[wbsSvc.department] === "Resource" || wbsSvc.serviceModel === "NA" || isResourceContractType) : isResourceContractType;
 
-                    const isDeleted = wbsSvc?.isDeleted || wbsSvc?.changeStatus === "Deleted";
+                      const isDeleted = wbsSvc?.isDeleted || wbsSvc?.changeStatus === "Deleted";
 
-                    const isNewlyAdded = wbsSvc?.changeStatus === "Newly Added";
+                      const isNewlyAdded = wbsSvc?.changeStatus === "Newly Added";
 
-                    const isModPending = wbsSvc?.changeStatus === "Modification Pending";
+                      const isModPending = wbsSvc?.changeStatus === "Modification Pending";
 
-                    const isModified = wbsSvc?.changeStatus === "Modified";
+                      const isModified = wbsSvc?.changeStatus === "Modified";
 
-                    const hasModification = (isModPending || isModified) && Boolean(wbsSvc?.pendingQty || wbsSvc?.originalQty);
+                      const hasModification = (isModPending || isModified) && Boolean(wbsSvc?.pendingQty || wbsSvc?.originalQty);
 
 
 
-                    const isCollected = isResourceDept ? true : svc.collectionStatus === "Collected";
+                      const isCollected = isResourceDept ? true : svc.collectionStatus === "Collected";
 
-                    const isValidated = isResourceDept ? true : svc.validationStatus === "Validated";
+                      const isValidated = isResourceDept ? true : svc.validationStatus === "Validated";
 
-                    const isBillingOk = svc.billingStatus === "Advance Received" || svc.billingStatus === "Advance Not Required";
+                      const isBillingOk = svc.billingStatus === "Advance Received" || svc.billingStatus === "Advance Not Required";
 
-                    const canStart = !isDeleted && isCollected && isValidated && isBillingOk;
+                      const canStart = !isDeleted && isCollected && isValidated && isBillingOk;
 
-                    const isReady = svc.isReady ?? false;
+                      const isReady = svc.isReady ?? false;
 
 
 
@@ -20928,296 +21158,47 @@ function WbsPrerequisiteSection({
 
 
 
-                    return (
+                      return (
 
-                      <React.Fragment key={svc.serviceId}>
+                        <React.Fragment key={svc.serviceId}>
 
-                        <tr
+                          <tr
 
-                          className={cn(
+                            className={cn(
 
-                            "hover:bg-accent/20 transition-colors",
+                              "hover:bg-accent/20 transition-colors",
 
-                            isDeleted && "opacity-50 line-through bg-muted/20"
+                              isDeleted && "opacity-50 line-through bg-muted/20"
 
-                          )}
+                            )}
 
-                        >
+                          >
 
-                          <td className="px-3 py-2.5 text-center align-middle font-semibold text-foreground">
+                            <td className="px-3 py-2.5 text-center align-middle font-semibold text-foreground">
 
-                            <div className="flex items-center justify-center gap-1.5">
+                              <div className="flex items-center justify-center gap-1.5">
 
-                              <span>{svc.serviceName}</span>
+                                <span>{svc.serviceName}</span>
 
-                              {isNewlyAdded && (
+                                {isNewlyAdded && (
 
-                                <Badge variant="outline" className="px-1 py-0 text-[9px] bg-blue-50 text-blue-700 border-blue-200">
+                                  <Badge variant="outline" className="px-1 py-0 text-[9px] bg-blue-50 text-blue-700 border-blue-200">
 
-                                  Newly Added
-
-                                </Badge>
-
-                              )}
-
-                              {isDeleted && (
-
-                                <Badge variant="outline" className="px-1 py-0 text-[9px] bg-muted text-muted-foreground border-border">
-
-                                  Deleted
-
-                                </Badge>
-
-                              )}
-
-                            </div>
-
-                          </td>
-
-                          <td className="px-3 py-2.5 text-center align-middle">
-
-                            <SearchableSelect
-                              value={isResourceDept ? "NA" : svc.collectionStatus}
-                              disabled={effectiveReadOnly || isResourceDept || isDeleted || isReady}
-                              onChange={(value) => handleServiceChange(svc.serviceId, "collectionStatus", value)}
-                              options={isResourceDept ? ["NA"] : ["Pending To Collect", "Collected"]}
-                              clearable={false}
-                              showSearch={false}
-                            />
-
-                          </td>
-
-                          <td className="px-3 py-2.5 text-center align-middle">
-
-                            <SearchableSelect
-                              value={isResourceDept ? "NA" : svc.validationStatus}
-                              disabled={effectiveReadOnly || isResourceDept || !isCollected || isDeleted || isReady}
-                              onChange={(value) => handleServiceChange(svc.serviceId, "validationStatus", value)}
-                              options={isResourceDept ? ["NA"] : ["Pending To Validate", "Validated"]}
-                              clearable={false}
-                              showSearch={false}
-                            />
-
-                          </td>
-
-                          {canViewBillingStatus && (
-                            <td className="px-3 py-2.5 text-center align-middle">
-
-                              {canEditBillingStatus ? (
-                                <SearchableSelect
-                                  value={svc.billingStatus ?? "Advance Pending"}
-                                  disabled={isDeleted || isReady || (!isResourceDept && (!isCollected || !isValidated))}
-                                  onChange={(value) => handleServiceChange(svc.serviceId, "billingStatus", value)}
-                                  options={["Advance Pending", "Advance Received", "Advance Not Required"]}
-                                  clearable={false}
-                                  showSearch={false}
-                                />
-                              ) : (
-                                renderBillingStatusBadge(svc.billingStatus)
-                              )}
-
-                            </td>
-                          )}
-
-                          <td className="px-3 py-2.5 text-center align-middle">
-
-                            <div className="flex items-center justify-center">
-
-                              {isDeleted ? (
-
-                                <span className="text-[10px] text-muted-foreground italic">Deleted</span>
-
-                              ) : isReady ? (
-
-                                <span className="inline-flex items-center gap-1 rounded-md border border-success/30 bg-success/10 px-2.5 py-1 text-[10px] font-bold text-success">
-
-                                  ✓ Started
-
-                                </span>
-
-                              ) : (
-
-                                <button
-
-                                  disabled={effectiveReadOnly || !canStart}
-
-                                  onClick={() => {
-
-                                    setLocalServiceStatus((prev) => ({
-
-                                      ...prev,
-
-                                      [svc.serviceId]: {
-
-                                        ...(prev[svc.serviceId] || {}),
-
-                                        isReady: true,
-
-                                      },
-
-                                    }));
-
-                                    dhStore.setServicePrereqReady(project.id, svc.serviceId, true);
-
-                                    toast.success("Service started!", { description: svc.serviceName });
-
-                                    if (isApiGuid(project.id) && isApiGuid(svc.serviceId)) {
-
-                                      void updateServicePrerequisite(project.id, svc.serviceId, { isReady: true })
-
-                                        .then(() => {
-
-                                          onServicesRefreshed?.();
-
-                                        })
-
-                                        .catch(() => {
-
-                                          toast.error("Could not start this service");
-
-                                        });
-
-                                    }
-
-                                  }}
-
-                                  className={cn(
-
-                                    "inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[10px] font-bold transition-colors cursor-pointer",
-
-                                    canStart && !effectiveReadOnly
-
-                                      ? "bg-success text-white hover:bg-success/90 shadow-sm"
-
-                                      : "bg-muted text-muted-foreground border border-border cursor-not-allowed opacity-60"
-
-                                  )}
-
-                                  title={!canStart ? (isResourceDept ? "Set Billing to Received/Not Required first" : "Set Collection to Collected, Validation to Validated, and Billing to Received/Not Required first") : "Start this service and generate tasks"}
-
-                                >
-
-                                  Start
-
-                                </button>
-
-                              )}
-
-                            </div>
-
-                          </td>
-
-                          <td className="px-3 py-2.5 text-center align-middle">
-
-                            <button
-
-                              type="button"
-
-                              onClick={() => {
-
-                                setEscalationModalSvc({
-
-                                  ...svc,
-
-                                  serviceId: svc.serviceId || wbsSvc?.id,
-
-                                  serviceName: svc.serviceName || wbsSvc?.serviceName || "Service",
-
-                                });
-
-                                setEscalationModalOpen(true);
-
-                              }}
-
-                              disabled={effectiveReadOnly || isDeleted}
-
-                              className="inline-flex items-center gap-1 rounded-md bg-destructive text-white hover:bg-destructive/90 px-2 py-0.5 text-[9px] font-bold transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-
-                            >
-
-                              Raise Escalation
-
-                            </button>
-
-                          </td>
-
-                        </tr>
-
-
-
-                        {/* LINKED MODIFICATION PREREQUISITE SUB-ROW */}
-
-                        {hasModification && wbsSvc && (
-
-                          <tr className={cn(
-
-                            "transition-colors border-y",
-
-                            isModified && wbsSvc.modIsReady
-
-                              ? "bg-emerald-500/10 hover:bg-emerald-500/15 border-emerald-300"
-
-                              : "bg-amber-500/10 hover:bg-amber-500/15 border-amber-300"
-
-                          )}>
-
-                            <td className="px-3 py-2.5 text-center align-middle font-medium">
-
-                              <div className="flex flex-col items-center justify-center gap-1">
-
-                                <div className="flex items-center justify-center gap-1.5">
-
-                                  <span className="font-semibold text-foreground">{svc.serviceName}</span>
-
-                                  <Badge
-
-                                    variant="outline"
-
-                                    className={cn(
-
-                                      "px-1.5 py-0 text-[9px] font-semibold",
-
-                                      isModified && wbsSvc.modIsReady
-
-                                        ? "bg-emerald-100 text-emerald-800 border-emerald-300"
-
-                                        : "bg-amber-100 text-amber-800 border-amber-300"
-
-                                    )}
-
-                                  >
-
-                                    Modified
+                                    Newly Added
 
                                   </Badge>
 
-                                </div>
+                                )}
 
-                                <div className={cn(
+                                {isDeleted && (
 
-                                  "inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded border",
+                                  <Badge variant="outline" className="px-1 py-0 text-[9px] bg-muted text-muted-foreground border-border">
 
-                                  isModified && wbsSvc.modIsReady
+                                    Deleted
 
-                                    ? "text-emerald-800 bg-emerald-100/70 border-emerald-200"
+                                  </Badge>
 
-                                    : "text-amber-700 bg-amber-100/70 border-amber-200"
-
-                                )}>
-
-                                  <span>
-
-                                    Qty {wbsSvc.originalQty ?? wbsSvc.qty} ➔ {wbsSvc.pendingQty ?? wbsSvc.qty}
-
-                                  </span>
-
-                                  {wbsSvc.pendingResourceLevel && (
-
-                                    <span className="text-[10px] text-muted-foreground font-normal">({wbsSvc.pendingResourceLevel})</span>
-
-                                  )}
-
-                                </div>
+                                )}
 
                               </div>
 
@@ -21226,31 +21207,12 @@ function WbsPrerequisiteSection({
                             <td className="px-3 py-2.5 text-center align-middle">
 
                               <SearchableSelect
-                                value={isResourceDept ? "NA" : (localServiceStatus[svc.serviceId]?.modCollectionStatus ?? wbsSvc.modCollectionStatus ?? "Pending To Collect")}
-                                disabled={effectiveReadOnly || isResourceDept || Boolean(isModified && wbsSvc.modIsReady)}
+                                value={isResourceDept ? "NA" : svc.collectionStatus}
+                                disabled={effectiveReadOnly || isResourceDept || isDeleted || isReady}
+                                onChange={(value) => handleServiceChange(svc.serviceId, "collectionStatus", value)}
                                 options={isResourceDept ? ["NA"] : ["Pending To Collect", "Collected"]}
                                 clearable={false}
                                 showSearch={false}
-                                onChange={(value) => {
-                                  const val = value;
-
-                                  setLocalServiceStatus((prev) => ({
-
-                                    ...prev,
-
-                                    [svc.serviceId]: { ...(prev[svc.serviceId] || {}), modCollectionStatus: val },
-
-                                  }));
-
-                                  void updateServicePrerequisite(project.id, svc.serviceId, { modCollectionStatus: val }).then(() => {
-
-                                    toast.success("Modification collection status updated");
-
-                                    onServicesRefreshed?.();
-
-                                  });
-
-                                }}
                               />
 
                             </td>
@@ -21258,31 +21220,12 @@ function WbsPrerequisiteSection({
                             <td className="px-3 py-2.5 text-center align-middle">
 
                               <SearchableSelect
-                                value={isResourceDept ? "NA" : (localServiceStatus[svc.serviceId]?.modValidationStatus ?? wbsSvc.modValidationStatus ?? "Pending To Validate")}
-                                disabled={effectiveReadOnly || isResourceDept || Boolean(isModified && wbsSvc.modIsReady) || (!isResourceDept && (localServiceStatus[svc.serviceId]?.modCollectionStatus ?? wbsSvc.modCollectionStatus) !== "Collected")}
+                                value={isResourceDept ? "NA" : svc.validationStatus}
+                                disabled={effectiveReadOnly || isResourceDept || !isCollected || isDeleted || isReady}
+                                onChange={(value) => handleServiceChange(svc.serviceId, "validationStatus", value)}
                                 options={isResourceDept ? ["NA"] : ["Pending To Validate", "Validated"]}
                                 clearable={false}
                                 showSearch={false}
-                                onChange={(value) => {
-                                  const val = value;
-
-                                  setLocalServiceStatus((prev) => ({
-
-                                    ...prev,
-
-                                    [svc.serviceId]: { ...(prev[svc.serviceId] || {}), modValidationStatus: val },
-
-                                  }));
-
-                                  void updateServicePrerequisite(project.id, svc.serviceId, { modValidationStatus: val }).then(() => {
-
-                                    toast.success("Modification validation status updated");
-
-                                    onServicesRefreshed?.();
-
-                                  });
-
-                                }}
                               />
 
                             </td>
@@ -21292,34 +21235,15 @@ function WbsPrerequisiteSection({
 
                                 {canEditBillingStatus ? (
                                   <SearchableSelect
-                                    value={localServiceStatus[svc.serviceId]?.modBillingStatus ?? wbsSvc.modBillingStatus ?? "Advance Pending"}
-                                    disabled={Boolean(isModified && wbsSvc.modIsReady) || (!isResourceDept && ((localServiceStatus[svc.serviceId]?.modCollectionStatus ?? wbsSvc.modCollectionStatus) !== "Collected" || (localServiceStatus[svc.serviceId]?.modValidationStatus ?? wbsSvc.modValidationStatus) !== "Validated"))}
+                                    value={svc.billingStatus ?? "Advance Pending"}
+                                    disabled={isDeleted || isReady || (!isResourceDept && (!isCollected || !isValidated))}
+                                    onChange={(value) => handleServiceChange(svc.serviceId, "billingStatus", value)}
                                     options={["Advance Pending", "Advance Received", "Advance Not Required"]}
                                     clearable={false}
                                     showSearch={false}
-                                    onChange={(value) => {
-                                      const val = value;
-
-                                      setLocalServiceStatus((prev) => ({
-
-                                        ...prev,
-
-                                        [svc.serviceId]: { ...(prev[svc.serviceId] || {}), modBillingStatus: val },
-
-                                      }));
-
-                                      void updateServicePrerequisite(project.id, svc.serviceId, { modBillingStatus: val }).then(() => {
-
-                                        toast.success("Modification billing status updated");
-
-                                        onServicesRefreshed?.();
-
-                                      });
-
-                                    }}
                                   />
                                 ) : (
-                                  renderBillingStatusBadge(localServiceStatus[svc.serviceId]?.modBillingStatus ?? wbsSvc.modBillingStatus)
+                                  renderBillingStatusBadge(svc.billingStatus)
                                 )}
 
                               </td>
@@ -21327,33 +21251,25 @@ function WbsPrerequisiteSection({
 
                             <td className="px-3 py-2.5 text-center align-middle">
 
-                              {isModified && wbsSvc.modIsReady ? (
+                              <div className="flex items-center justify-center">
 
-                                <span className="inline-flex items-center gap-1 rounded-md border border-success/30 bg-success/10 px-2.5 py-1 text-[10px] font-bold text-success">
+                                {isDeleted ? (
 
-                                  ✓ Started
+                                  <span className="text-[10px] text-muted-foreground italic">Deleted</span>
 
-                                </span>
+                                ) : isReady ? (
 
-                              ) : (() => {
+                                  <span className="inline-flex items-center gap-1 rounded-md border border-success/30 bg-success/10 px-2.5 py-1 text-[10px] font-bold text-success">
 
-                                const modCollected = isResourceDept || wbsSvc.modCollectionStatus === "Collected";
+                                    ✓ Started
 
-                                const modValidated = isResourceDept || wbsSvc.modValidationStatus === "Validated";
+                                  </span>
 
-                                const modBillingOk = wbsSvc.modBillingStatus === "Advance Received" || wbsSvc.modBillingStatus === "Advance Not Required";
-
-                                const canStartMod = modCollected && modValidated && modBillingOk;
-
-
-
-                                return (
+                                ) : (
 
                                   <button
 
-                                    type="button"
-
-                                    disabled={effectiveReadOnly || !canStartMod}
+                                    disabled={effectiveReadOnly || !canStart}
 
                                     onClick={() => {
 
@@ -21365,43 +21281,49 @@ function WbsPrerequisiteSection({
 
                                           ...(prev[svc.serviceId] || {}),
 
-                                          modIsReady: true,
+                                          isReady: true,
 
                                         },
 
                                       }));
 
-                                      void updateServicePrerequisite(project.id, svc.serviceId, { modIsReady: true })
+                                      dhStore.setServicePrereqReady(project.id, svc.serviceId, true);
 
-                                        .then(() => {
+                                      toast.success("Service started!", { description: svc.serviceName });
 
-                                          toast.success("Service modification started and applied to tasks!", { description: `${svc.serviceName} (Qty: ${wbsSvc.pendingQty})` });
+                                      if (isApiGuid(project.id) && isApiGuid(svc.serviceId)) {
 
-                                          onServicesRefreshed?.();
+                                        void updateServicePrerequisite(project.id, svc.serviceId, { isReady: true })
 
-                                        })
+                                          .then(() => {
 
-                                        .catch((err: any) => {
+                                            onServicesRefreshed?.();
 
-                                          toast.error("Could not start modification: " + (err?.message || "Unknown error"));
+                                          })
 
-                                        });
+                                          .catch(() => {
+
+                                            toast.error("Could not start this service");
+
+                                          });
+
+                                      }
 
                                     }}
 
                                     className={cn(
 
-                                      "inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[10px] font-bold transition-colors shadow-xs cursor-pointer",
+                                      "inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[10px] font-bold transition-colors cursor-pointer",
 
-                                      canStartMod && !effectiveReadOnly
+                                      canStart && !effectiveReadOnly
 
-                                        ? "bg-amber-600 text-white hover:bg-amber-700 shadow-sm"
+                                        ? "bg-success text-white hover:bg-success/90 shadow-sm"
 
                                         : "bg-muted text-muted-foreground border border-border cursor-not-allowed opacity-60"
 
                                     )}
 
-                                    title={!canStartMod ? (isResourceDept ? "Set Billing to Received/Not Required first" : "Set Collection to Collected, Validation to Validated, and Billing to Received/Not Required first") : "Start and apply this service modification to the Tasks hierarchy"}
+                                    title={!canStart ? (isResourceDept ? "Set Billing to Received/Not Required first" : "Set Collection to Collected, Validation to Validated, and Billing to Received/Not Required first") : "Start this service and generate tasks"}
 
                                   >
 
@@ -21409,9 +21331,9 @@ function WbsPrerequisiteSection({
 
                                   </button>
 
-                                );
+                                )}
 
-                              })()}
+                              </div>
 
                             </td>
 
@@ -21429,7 +21351,7 @@ function WbsPrerequisiteSection({
 
                                     serviceId: svc.serviceId || wbsSvc?.id,
 
-                                    serviceName: `${svc.serviceName || wbsSvc?.serviceName || "Service"} (Modification)`,
+                                    serviceName: svc.serviceName || wbsSvc?.serviceName || "Service",
 
                                   });
 
@@ -21437,7 +21359,7 @@ function WbsPrerequisiteSection({
 
                                 }}
 
-                                disabled={isDeleted}
+                                disabled={effectiveReadOnly || isDeleted}
 
                                 className="inline-flex items-center gap-1 rounded-md bg-destructive text-white hover:bg-destructive/90 px-2 py-0.5 text-[9px] font-bold transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
 
@@ -21451,25 +21373,333 @@ function WbsPrerequisiteSection({
 
                           </tr>
 
-                        )}
 
-                      </React.Fragment>
 
-                    );
+                          {/* LINKED MODIFICATION PREREQUISITE SUB-ROW */}
 
-                  })}
+                          {hasModification && wbsSvc && (
 
-                </tbody>
+                            <tr className={cn(
 
-              </table>
+                              "transition-colors border-y",
+
+                              isModified && wbsSvc.modIsReady
+
+                                ? "bg-emerald-500/10 hover:bg-emerald-500/15 border-emerald-300"
+
+                                : "bg-amber-500/10 hover:bg-amber-500/15 border-amber-300"
+
+                            )}>
+
+                              <td className="px-3 py-2.5 text-center align-middle font-medium">
+
+                                <div className="flex flex-col items-center justify-center gap-1">
+
+                                  <div className="flex items-center justify-center gap-1.5">
+
+                                    <span className="font-semibold text-foreground">{svc.serviceName}</span>
+
+                                    <Badge
+
+                                      variant="outline"
+
+                                      className={cn(
+
+                                        "px-1.5 py-0 text-[9px] font-semibold",
+
+                                        isModified && wbsSvc.modIsReady
+
+                                          ? "bg-emerald-100 text-emerald-800 border-emerald-300"
+
+                                          : "bg-amber-100 text-amber-800 border-amber-300"
+
+                                      )}
+
+                                    >
+
+                                      Modified
+
+                                    </Badge>
+
+                                  </div>
+
+                                  <div className={cn(
+
+                                    "inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded border",
+
+                                    isModified && wbsSvc.modIsReady
+
+                                      ? "text-emerald-800 bg-emerald-100/70 border-emerald-200"
+
+                                      : "text-amber-700 bg-amber-100/70 border-amber-200"
+
+                                  )}>
+
+                                    <span>
+
+                                      Qty {wbsSvc.originalQty ?? wbsSvc.qty} ➔ {wbsSvc.pendingQty ?? wbsSvc.qty}
+
+                                    </span>
+
+                                    {wbsSvc.pendingResourceLevel && (
+
+                                      <span className="text-[10px] text-muted-foreground font-normal">({wbsSvc.pendingResourceLevel})</span>
+
+                                    )}
+
+                                  </div>
+
+                                </div>
+
+                              </td>
+
+                              <td className="px-3 py-2.5 text-center align-middle">
+
+                                <SearchableSelect
+                                  value={isResourceDept ? "NA" : (localServiceStatus[svc.serviceId]?.modCollectionStatus ?? wbsSvc.modCollectionStatus ?? "Pending To Collect")}
+                                  disabled={effectiveReadOnly || isResourceDept || Boolean(isModified && wbsSvc.modIsReady)}
+                                  options={isResourceDept ? ["NA"] : ["Pending To Collect", "Collected"]}
+                                  clearable={false}
+                                  showSearch={false}
+                                  onChange={(value) => {
+                                    const val = value;
+
+                                    setLocalServiceStatus((prev) => ({
+
+                                      ...prev,
+
+                                      [svc.serviceId]: { ...(prev[svc.serviceId] || {}), modCollectionStatus: val },
+
+                                    }));
+
+                                    void updateServicePrerequisite(project.id, svc.serviceId, { modCollectionStatus: val }).then(() => {
+
+                                      toast.success("Modification collection status updated");
+
+                                      onServicesRefreshed?.();
+
+                                    });
+
+                                  }}
+                                />
+
+                              </td>
+
+                              <td className="px-3 py-2.5 text-center align-middle">
+
+                                <SearchableSelect
+                                  value={isResourceDept ? "NA" : (localServiceStatus[svc.serviceId]?.modValidationStatus ?? wbsSvc.modValidationStatus ?? "Pending To Validate")}
+                                  disabled={effectiveReadOnly || isResourceDept || Boolean(isModified && wbsSvc.modIsReady) || (!isResourceDept && (localServiceStatus[svc.serviceId]?.modCollectionStatus ?? wbsSvc.modCollectionStatus) !== "Collected")}
+                                  options={isResourceDept ? ["NA"] : ["Pending To Validate", "Validated"]}
+                                  clearable={false}
+                                  showSearch={false}
+                                  onChange={(value) => {
+                                    const val = value;
+
+                                    setLocalServiceStatus((prev) => ({
+
+                                      ...prev,
+
+                                      [svc.serviceId]: { ...(prev[svc.serviceId] || {}), modValidationStatus: val },
+
+                                    }));
+
+                                    void updateServicePrerequisite(project.id, svc.serviceId, { modValidationStatus: val }).then(() => {
+
+                                      toast.success("Modification validation status updated");
+
+                                      onServicesRefreshed?.();
+
+                                    });
+
+                                  }}
+                                />
+
+                              </td>
+
+                              {canViewBillingStatus && (
+                                <td className="px-3 py-2.5 text-center align-middle">
+
+                                  {canEditBillingStatus ? (
+                                    <SearchableSelect
+                                      value={localServiceStatus[svc.serviceId]?.modBillingStatus ?? wbsSvc.modBillingStatus ?? "Advance Pending"}
+                                      disabled={Boolean(isModified && wbsSvc.modIsReady) || (!isResourceDept && ((localServiceStatus[svc.serviceId]?.modCollectionStatus ?? wbsSvc.modCollectionStatus) !== "Collected" || (localServiceStatus[svc.serviceId]?.modValidationStatus ?? wbsSvc.modValidationStatus) !== "Validated"))}
+                                      options={["Advance Pending", "Advance Received", "Advance Not Required"]}
+                                      clearable={false}
+                                      showSearch={false}
+                                      onChange={(value) => {
+                                        const val = value;
+
+                                        setLocalServiceStatus((prev) => ({
+
+                                          ...prev,
+
+                                          [svc.serviceId]: { ...(prev[svc.serviceId] || {}), modBillingStatus: val },
+
+                                        }));
+
+                                        void updateServicePrerequisite(project.id, svc.serviceId, { modBillingStatus: val }).then(() => {
+
+                                          toast.success("Modification billing status updated");
+
+                                          onServicesRefreshed?.();
+
+                                        });
+
+                                      }}
+                                    />
+                                  ) : (
+                                    renderBillingStatusBadge(localServiceStatus[svc.serviceId]?.modBillingStatus ?? wbsSvc.modBillingStatus)
+                                  )}
+
+                                </td>
+                              )}
+
+                              <td className="px-3 py-2.5 text-center align-middle">
+
+                                {isModified && wbsSvc.modIsReady ? (
+
+                                  <span className="inline-flex items-center gap-1 rounded-md border border-success/30 bg-success/10 px-2.5 py-1 text-[10px] font-bold text-success">
+
+                                    ✓ Started
+
+                                  </span>
+
+                                ) : (() => {
+
+                                  const modCollected = isResourceDept || wbsSvc.modCollectionStatus === "Collected";
+
+                                  const modValidated = isResourceDept || wbsSvc.modValidationStatus === "Validated";
+
+                                  const modBillingOk = wbsSvc.modBillingStatus === "Advance Received" || wbsSvc.modBillingStatus === "Advance Not Required";
+
+                                  const canStartMod = modCollected && modValidated && modBillingOk;
+
+
+
+                                  return (
+
+                                    <button
+
+                                      type="button"
+
+                                      disabled={effectiveReadOnly || !canStartMod}
+
+                                      onClick={() => {
+
+                                        setLocalServiceStatus((prev) => ({
+
+                                          ...prev,
+
+                                          [svc.serviceId]: {
+
+                                            ...(prev[svc.serviceId] || {}),
+
+                                            modIsReady: true,
+
+                                          },
+
+                                        }));
+
+                                        void updateServicePrerequisite(project.id, svc.serviceId, { modIsReady: true })
+
+                                          .then(() => {
+
+                                            toast.success("Service modification started and applied to tasks!", { description: `${svc.serviceName} (Qty: ${wbsSvc.pendingQty})` });
+
+                                            onServicesRefreshed?.();
+
+                                          })
+
+                                          .catch((err: any) => {
+
+                                            toast.error("Could not start modification: " + (err?.message || "Unknown error"));
+
+                                          });
+
+                                      }}
+
+                                      className={cn(
+
+                                        "inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[10px] font-bold transition-colors shadow-xs cursor-pointer",
+
+                                        canStartMod && !effectiveReadOnly
+
+                                          ? "bg-amber-600 text-white hover:bg-amber-700 shadow-sm"
+
+                                          : "bg-muted text-muted-foreground border border-border cursor-not-allowed opacity-60"
+
+                                      )}
+
+                                      title={!canStartMod ? (isResourceDept ? "Set Billing to Received/Not Required first" : "Set Collection to Collected, Validation to Validated, and Billing to Received/Not Required first") : "Start and apply this service modification to the Tasks hierarchy"}
+
+                                    >
+
+                                      Start
+
+                                    </button>
+
+                                  );
+
+                                })()}
+
+                              </td>
+
+                              <td className="px-3 py-2.5 text-center align-middle">
+
+                                <button
+
+                                  type="button"
+
+                                  onClick={() => {
+
+                                    setEscalationModalSvc({
+
+                                      ...svc,
+
+                                      serviceId: svc.serviceId || wbsSvc?.id,
+
+                                      serviceName: `${svc.serviceName || wbsSvc?.serviceName || "Service"} (Modification)`,
+
+                                    });
+
+                                    setEscalationModalOpen(true);
+
+                                  }}
+
+                                  disabled={isDeleted}
+
+                                  className="inline-flex items-center gap-1 rounded-md bg-destructive text-white hover:bg-destructive/90 px-2 py-0.5 text-[9px] font-bold transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+
+                                >
+
+                                  Raise Escalation
+
+                                </button>
+
+                              </td>
+
+                            </tr>
+
+                          )}
+
+                        </React.Fragment>
+
+                      );
+
+                    })}
+
+                  </tbody>
+
+                </table>
+
+              </div>
 
             </div>
 
+
+
           </div>
-
-
-
-        </div>
 
         )}
 

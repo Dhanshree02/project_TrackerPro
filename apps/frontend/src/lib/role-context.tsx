@@ -138,10 +138,27 @@ const roleFromBackend: Record<string, Role> = {
   Sales: "Sales Manager",
 };
 
-const fallbackRole: Role = "Admin";
+const fallbackRole: Role = "employee";
 
 function mapBackendRole(role?: string | null): Role {
   return (role && roleFromBackend[role]) || fallbackRole;
+}
+
+export function resolveBackendRoleLabel(
+  backendRoleName?: string | null,
+  fallbackMappedRole?: Role,
+): string {
+  const trimmed = backendRoleName?.trim();
+  if (trimmed) {
+    if (backendRoleLabels[trimmed]) return backendRoleLabels[trimmed];
+    const mapped = roleFromBackend[trimmed];
+    if (mapped && roleLabels[mapped]) return roleLabels[mapped];
+    return trimmed;
+  }
+  if (fallbackMappedRole && roleLabels[fallbackMappedRole]) {
+    return roleLabels[fallbackMappedRole];
+  }
+  return String(fallbackMappedRole ?? "");
 }
 
 export const backendRoleLabels: Record<string, string> = {
@@ -193,6 +210,8 @@ export function RoleProvider({ children }: { children: ReactNode }) {
   }, [authUser?.role]);
 
   const backendRole = authUser?.role ?? "";
+  const normalizedBackendRole = backendRole.trim().toLowerCase();
+  const hasBackendRole = status === "authed" && normalizedBackendRole.length > 0;
   const user =
     authUser && status === "authed"
       ? {
@@ -212,13 +231,9 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       backendRole === "Admin" ||
       backendRole === "Dhanshree");
 
-  const isAdmin =
-    role === "Admin" ||
-    role === "dhanshree" ||
-    authUser?.role?.toLowerCase() === "admin" ||
-    authUser?.role?.toLowerCase() === "dhanshree" ||
-    backendRole?.toLowerCase() === "admin" ||
-    backendRole?.toLowerCase() === "dhanshree";
+  const isAdmin = hasBackendRole
+    ? normalizedBackendRole === "admin" || normalizedBackendRole === "dhanshree"
+    : role === "Admin" || role === "dhanshree";
 
   const isAdminLogin =
     !!authUser &&
@@ -279,7 +294,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
   const isItAdmin =
     !!authUser &&
     status === "authed" &&
-    (backendRole === "IT Admin" || role === "IT Admin");
+    (backendRole === "IT Admin" || (!hasBackendRole && role === "IT Admin"));
 
   const isEngagementManager =
     !!authUser && status === "authed" && backendRole === "EngagementManager";

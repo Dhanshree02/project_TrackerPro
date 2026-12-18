@@ -27,5 +27,14 @@ public class ClientRenameCascadeTests
 
         Assert.Equal(expected, result);
     }
+
+    [Theory]
+    [InlineData("Acme Corp", "acme corp")]
+    [InlineData("  Acme Corp  ", "acme corp")]
+    [InlineData("ACME CORP", "acme corp")]
+    public void NormalizeClientNameKey_TrimsAndLowercases(string input, string expected)
+    {
+        Assert.Equal(expected, ClientService.NormalizeClientNameKey(input));
+    }
 }
 
