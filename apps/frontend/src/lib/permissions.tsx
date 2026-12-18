@@ -218,6 +218,7 @@ const PermissionsContext = createContext<PermissionsContextValue | null>(null);
 export function PermissionProvider({ children }: { children: ReactNode }) {
   const { user, demoRole } = useAuth();
   const [rolePermissions, setRolePermissions] = useState<ApiRolePermission[]>([]);
+  const [isCustomRole, setIsCustomRole] = useState(false);
   const [codeToId, setCodeToId] = useState<Record<string, string>>(() => ({ ...DEFAULT_CODE_TO_ID }));
   const [parentMap, setParentMap] = useState<Record<string, string>>(() => ({ ...DEFAULT_PARENT_MAP }));
   const [loading, setLoading] = useState(true);
@@ -314,9 +315,11 @@ export function PermissionProvider({ children }: { children: ReactNode }) {
           normalize(r.displayName) === normalize(activeRoleName),
       );
       if (!matchingRole) {
+        setIsCustomRole(false);
         setRolePermissions([]);
         return;
       }
+      setIsCustomRole(!matchingRole.isSystemRole);
       const perms = await fetchRolePermissions(matchingRole.id);
       setRolePermissions(perms);
     } catch {
@@ -446,6 +449,7 @@ export function PermissionProvider({ children }: { children: ReactNode }) {
 
     // 2. Default fallback: only when no permissions exist in DB for the role
     if (activeRoleName === "admin") return true;
+    if (isCustomRole) return false;
 
     // Strict RBAC items with no records default to false
     const strictRbacItems = new Set(["dashboard", "repository", ...dashboardWidgets]);
@@ -520,6 +524,7 @@ export function PermissionProvider({ children }: { children: ReactNode }) {
 
     // 2. Default fallback: only when no permissions exist in DB for the role
     if (activeRoleName === "admin") return true;
+    if (isCustomRole) return false;
 
     return false;
   };

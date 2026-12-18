@@ -81,7 +81,8 @@ public sealed record CreateProjectServiceRequest(
     int SortOrder = 0,
     string? ChangeStatus = null,
     bool GenerateInvoices = true,
-    string? ServiceAbbreviation = null);
+    string? ServiceAbbreviation = null,
+    int? DurationHours = null);
 
 public sealed record UpdateProjectServiceRequest(
     string? Department = null,

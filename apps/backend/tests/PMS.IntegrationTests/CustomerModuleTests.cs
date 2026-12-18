@@ -426,4 +426,117 @@ public class CustomerModuleTests : IClassFixture<WebApplicationFactory<Program>>
             await _client.DeleteAsync($"/api/v1/clients/{id}");
         }
     }
+
+    [Fact]
+    public async Task Create_DuplicateNameCaseInsensitiveAndTrimmed_ReturnsConflict()
+    {
+        _client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", await LoginAsync());
+
+        var name = "DupClientTest-" + Guid.NewGuid().ToString("N")[..8];
+        var first = await _client.PostAsJsonAsync("/api/v1/clients",
+            new CreateClientRequest(
+                Name: name,
+                Industry: "Technology",
+                Logo: null,
+                ContactEmail: null,
+                ClientType: null,
+                EngagementManager: null,
+                ContactName: null,
+                ContactPhone: null,
+                ContactDesignation: null,
+                ContactType: null,
+                City: null,
+                Country: null,
+                BusinessType: null,
+                Notes: null,
+                KycDocumentName: null,
+                SubVentures: null,
+                Contacts: null));
+
+        Assert.Equal(HttpStatusCode.Created, first.StatusCode);
+        var created = await first.Content.ReadFromJsonAsync<ApiResponse<ClientDto>>();
+        var id = created!.Data!.Id;
+
+        try
+        {
+            var duplicate = await _client.PostAsJsonAsync("/api/v1/clients",
+                new CreateClientRequest(
+                    Name: $"  {name.ToUpperInvariant()}  ",
+                    Industry: "Technology",
+                    Logo: null,
+                    ContactEmail: null,
+                    ClientType: null,
+                    EngagementManager: null,
+                    ContactName: null,
+                    ContactPhone: null,
+                    ContactDesignation: null,
+                    ContactType: null,
+                    City: null,
+                    Country: null,
+                    BusinessType: null,
+                    Notes: null,
+                    KycDocumentName: null,
+                    SubVentures: null,
+                    Contacts: null));
+
+            Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
+        }
+        finally
+        {
+            await _client.DeleteAsync($"/api/v1/clients/{id}");
+        }
+    }
+
+    [Fact]
+    public async Task Create_ConcurrentSameName_OnlyOneSucceeds()
+    {
+        _client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", await LoginAsync());
+
+        var name = "RaceClientTest-" + Guid.NewGuid().ToString("N")[..8];
+        var payload = new CreateClientRequest(
+            Name: name,
+            Industry: "Technology",
+            Logo: null,
+            ContactEmail: null,
+            ClientType: null,
+            EngagementManager: null,
+            ContactName: null,
+            ContactPhone: null,
+            ContactDesignation: null,
+            ContactType: null,
+            City: null,
+            Country: null,
+            BusinessType: null,
+            Notes: null,
+            KycDocumentName: null,
+            SubVentures: null,
+            Contacts: null);
+
+        var responses = await Task.WhenAll(
+            _client.PostAsJsonAsync("/api/v1/clients", payload),
+            _client.PostAsJsonAsync("/api/v1/clients", payload));
+
+        var createdIds = new List<Guid>();
+        foreach (var resp in responses)
+        {
+            if (resp.StatusCode == HttpStatusCode.Created)
+            {
+                var dto = await resp.Content.ReadFromJsonAsync<ApiResponse<ClientDto>>();
+                if (dto?.Data is not null) createdIds.Add(dto.Data.Id);
+            }
+        }
+
+        try
+        {
+            Assert.Single(responses, r => r.StatusCode == HttpStatusCode.Created);
+            Assert.Single(responses, r => r.StatusCode == HttpStatusCode.Conflict);
+        }
+        finally
+        {
+            foreach (var id in createdIds)
+                await _client.DeleteAsync($"/api/v1/clients/{id}");
+        }
+    }
 }

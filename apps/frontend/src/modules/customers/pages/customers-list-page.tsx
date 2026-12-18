@@ -1494,6 +1494,15 @@ export function NewClientModal({
     selectedExisting ??
     existingClients.find((c) => namesEq(c.name, s.clientName || tkSearch)) ??
     null;
+  const duplicateCustomerNameExists = Boolean(
+    !isEdit && !selectedExisting && matchingExistingClient && s.clientName.trim(),
+  );
+  const editDuplicateCustomerName = Boolean(
+    isEdit &&
+      editClient &&
+      s.clientName.trim() &&
+      existingClients.some((c) => c.id !== editClient.id && namesEq(c.name, s.clientName)),
+  );
   const duplicatePairExists = Boolean(
     matchingExistingClient &&
       s.subVentureName.trim() &&
@@ -1503,6 +1512,12 @@ export function NewClientModal({
   // Returns the first missing required field (top-to-bottom), or null if all valid
   const getStep1Error = (): string | null => {
     if (!selectedExisting && !s.clientName.trim()) return "TK Customer / Partner Name is required";
+    if (duplicateCustomerNameExists && matchingExistingClient) {
+      return `A customer named '${matchingExistingClient.name}' already exists. Select it from the dropdown to add a sub-venture.`;
+    }
+    if (editDuplicateCustomerName) {
+      return `A customer named '${s.clientName.trim()}' already exists.`;
+    }
     if (!(isEdit && !editing?.subVentureId) && !s.subVentureName.trim()) {
       return "End Customer / Sub-venture Name is required";
     }
@@ -2032,7 +2047,7 @@ export function NewClientModal({
                       ))}
                     </>
                   )}
-                  {tkSearch.trim() && (
+                  {tkSearch.trim() && !findExistingByName(tkSearch) && (
                     <button
                       type="button"
                       className="flex w-full items-center gap-2 border-t border-border px-3 py-2 text-left text-sm text-primary hover:bg-accent"
@@ -2057,6 +2072,16 @@ export function NewClientModal({
                 </div>
               )}
             </div>
+            {(duplicateCustomerNameExists && matchingExistingClient) && (
+              <p className="mt-1 text-[11px] text-destructive">
+                A customer named "{matchingExistingClient.name}" already exists. Select it from the list above to add a sub-venture.
+              </p>
+            )}
+            {editDuplicateCustomerName && (
+              <p className="mt-1 text-[11px] text-destructive">
+                A customer named "{s.clientName.trim()}" already exists.
+              </p>
+            )}
             {selectedExisting && (
               <p className="mt-1 text-[11px] text-success">
                 ✓ Existing customer selected — details auto-filled. Add a new sub-venture below.

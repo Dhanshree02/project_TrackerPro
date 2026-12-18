@@ -510,8 +510,11 @@ export function mapApiProjectToProject(
   apiInvoices?: ApiProjectInvoice[]
 ): any {
   const rawServices: any[] = (apiServices ?? (ap as any).services ?? (ap as any).projectServices ?? []);
+  const activeRawServices = rawServices.filter((s: any) => !s.isDeleted && s.changeStatus !== "Deleted");
+  const hasServiceStarts = activeRawServices.some((s: any) => Boolean(s.startDate));
+  const hasServiceEnds = activeRawServices.some((s: any) => Boolean(s.endDate));
   const projectDates = deriveProjectDates(
-    rawServices.map((s: any) => ({
+    activeRawServices.map((s: any) => ({
       startDate: s.startDate ? String(s.startDate) : "",
       endDate: s.endDate ? String(s.endDate) : "",
     })),
@@ -591,9 +594,10 @@ export function mapApiProjectToProject(
     },
   };
 
+  const explicitStart = ap.startDate ? String(ap.startDate).slice(0, 10) : "";
   const explicitEnd = ap.endDate ? String(ap.endDate).slice(0, 10) : "";
-  const projectStartDate = projectDates.startDate;
-  const projectEndDate = explicitEnd && explicitEnd > projectDates.endDate ? explicitEnd : projectDates.endDate;
+  const projectStartDate = hasServiceStarts ? projectDates.startDate : explicitStart;
+  const projectEndDate = hasServiceEnds ? projectDates.endDate : explicitEnd;
 
   return {
     id: ap.id,

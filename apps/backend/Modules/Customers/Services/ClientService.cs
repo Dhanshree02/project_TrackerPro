@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using PMS.API.Infrastructure.Authorization;
 using PMS.API.Shared.Exceptions;
 using PMS.API.Modules.Customers.Services;
@@ -86,14 +87,20 @@ public sealed class ClientService(
 
     public async Task<ClientDto> CreateClientAsync(CreateClientRequest request, CancellationToken ct = default)
     {
+        var trimmedName = request.Name.Trim();
+        if (string.IsNullOrWhiteSpace(trimmedName))
+            throw new ConflictException("Customer name is required.");
+
+        await EnsureUniqueClientNameAsync(trimmedName, excludeClientId: null, acquireLock: false, ct);
+
         var countryId = await ResolveCountryIdAsync(request.Country, ct);
         var client = new Client
         {
-            Name = request.Name.Trim(),
+            Name = trimmedName,
             Industry = request.Industry.Trim(),
             IndustryId = await ResolveIndustryIdAsync(request.Industry, ct),
             // Logo is always derived from the client name.
-            Logo = Client.LogoFromName(request.Name),
+            Logo = Client.LogoFromName(trimmedName),
             ContactEmail = EmailRules.NullIfEmpty(request.ContactEmail),
             ClientType = request.ClientType == "OLD" ? ClientType.Old : ClientType.New,
             EngagementManager = NormalizeManagerName(request.EngagementManager),
@@ -131,10 +138,11 @@ public sealed class ClientService(
             .ToList();
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await EnsureUniqueClientNameAsync(trimmedName, excludeClientId: null, acquireLock: true, ct);
         client.ClientCode = await AllocateClientCodeAsync(ct);
         db.Clients.Add(client);
         await AssignMissingSubVentureCodesAsync(client.Id, client.SubVentures, ct);
-        await db.SaveChangesAsync(ct);
+        await SaveClientChangesAsync(trimmedName, ct);
 
         await PersistContactsAsync(client, request.Contacts, subVentureInputs, ct);
         await tx.CommitAsync(ct);
@@ -210,10 +218,7 @@ public sealed class ClientService(
 
             if (!string.Equals(client.Name, trimmedName, StringComparison.Ordinal))
             {
-                var duplicateName = await db.Clients.AnyAsync(
-                    c => c.Id != client.Id && c.Name.ToLower() == trimmedName.ToLower(), ct);
-                if (duplicateName)
-                    throw new ConflictException($"A customer named '{trimmedName}' already exists.");
+                await EnsureUniqueClientNameAsync(trimmedName, excludeClientId: client.Id, acquireLock: true, ct);
 
                 client.Name = trimmedName;
                 client.Logo = Client.LogoFromName(client.Name);
@@ -514,7 +519,7 @@ public sealed class ClientService(
         }
 
         await AssignMissingSubVentureCodesAsync(client.Id, client.SubVentures, ct);
-        await db.SaveChangesAsync(ct);
+        await SaveClientChangesAsync(client.Name, ct);
 
         var renamedProjectCount = await CascadeRenameToProjectsAsync(
             client,
@@ -1650,6 +1655,48 @@ public sealed class ClientService(
 
         return renamedProjects.Count;
     }
+
+    internal static string NormalizeClientNameKey(string name) =>
+        name.Trim().ToLowerInvariant();
+
+    private async Task EnsureUniqueClientNameAsync(
+        string trimmedName,
+        Guid? excludeClientId,
+        bool acquireLock,
+        CancellationToken ct)
+    {
+        var normalized = NormalizeClientNameKey(trimmedName);
+        if (acquireLock && db.Database.IsNpgsql())
+        {
+            await db.Database.ExecuteSqlRawAsync(
+                "SELECT pg_advisory_xact_lock(hashtext('client_name_' || {0}));",
+                [normalized],
+                ct);
+        }
+
+        var duplicateName = await db.Clients.AnyAsync(
+            c => (excludeClientId == null || c.Id != excludeClientId.Value) &&
+                 c.Name.Trim().ToLower() == normalized,
+            ct);
+        if (duplicateName)
+            throw new ConflictException($"A customer named '{trimmedName}' already exists.");
+    }
+
+    private async Task SaveClientChangesAsync(string customerName, CancellationToken ct)
+    {
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException ex) when (IsClientNameUniqueViolation(ex))
+        {
+            throw new ConflictException($"A customer named '{customerName}' already exists.");
+        }
+    }
+
+    private static bool IsClientNameUniqueViolation(DbUpdateException ex) =>
+        ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation } pg &&
+        string.Equals(pg.ConstraintName, "IX_tbl_clients_Name_UniqueActive", StringComparison.OrdinalIgnoreCase);
 
     private static DateOnly TodayIst()
     {

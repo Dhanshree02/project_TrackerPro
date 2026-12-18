@@ -1,4 +1,5 @@
 using ClosedXML.Excel;
+using PMS.API.Modules.Customers.Models;
 using PMS.API.Modules.Projects.Services;
 using PMS.API.Modules.Resources.Services;
 using PMS.API.Shared.BulkImport;
@@ -192,6 +193,161 @@ public class BulkUploadTemplateTests
 
         ProjectBulkImportService.ValidateResourceLevel("L1=1", 2, required: false, out var badDistErr);
         Assert.NotNull(badDistErr);
+
+        ProjectBulkImportService.ValidateResourceLevel("Senior", 3, required: true, out var singleForMultiErr);
+        Assert.Null(singleForMultiErr);
+    }
+
+    [Fact]
+    public void ProjectBulkImportService_ProjectTypeCascade_DependsOnContractType()
+    {
+        var opts = new List<PMS.API.Modules.Catalogs.Models.MstScreenOption>
+        {
+            new() { Category = PMS.API.Modules.Catalogs.Models.ScreenOptionCategory.WbsProjectType, ParentName = "Resource", Name = "Long Term" },
+            new() { Category = PMS.API.Modules.Catalogs.Models.ScreenOptionCategory.WbsProjectType, ParentName = "Scope", Name = "Short term (Ad-hoc)" },
+            new() { Category = PMS.API.Modules.Catalogs.Models.ScreenOptionCategory.WbsProjectType, ParentName = "Scope", Name = "Long Term" },
+        };
+
+        var groups = ProjectBulkImportService.BuildProjectTypeCascadeGroups(["Scope", "Resource"], opts);
+        Assert.Equal(["Long Term"], ProjectBulkImportService.GetAllowedProjectTypesForContract("Resource", groups));
+        Assert.Equal(["Short term (Ad-hoc)", "Long Term"], ProjectBulkImportService.GetAllowedProjectTypesForContract("Scope", groups));
+    }
+
+    [Fact]
+    public void ProjectBulkImportService_WbsSequenceAndServiceModelNormalization_FollowProjectRules()
+    {
+        Assert.Equal(0, ProjectBulkImportService.GetMaxWbsSequenceNumber([]));
+        Assert.Equal(3, ProjectBulkImportService.GetMaxWbsSequenceNumber(["WBS-01", "WBS-03", "PT001"]));
+
+        Assert.Equal("Initial Test", ProjectBulkImportService.NormalizeScopeServiceModel("initial test"));
+        Assert.Equal("Initial + 1 Re-Test", ProjectBulkImportService.NormalizeScopeServiceModel("Initial + 1 Re-test"));
+        Assert.Equal("Initial + 2 Re-Tests", ProjectBulkImportService.NormalizeScopeServiceModel("Initial + 2 Re-test"));
+        Assert.Equal("Initial + 3 Re-Tests", ProjectBulkImportService.NormalizeScopeServiceModel("Initial + 3 Re-test"));
+        Assert.Null(ProjectBulkImportService.NormalizeScopeServiceModel("NA"));
+    }
+
+    [Fact]
+    public void BulkExcelHelper_CustomValueCascadeAndSafeFormulaRead_WorkWithoutExcelEvaluation()
+    {
+        var bytes = BulkExcelHelper.BuildTemplateWorkbook(
+            "WBS Services",
+            ["Delivery Model", "Delivery Site", "Service Name", "Service ID"],
+            new HashSet<string>(["Delivery Model", "Service Name"], StringComparer.OrdinalIgnoreCase),
+            ["Offsite", "NA", "", ""],
+            [],
+            [],
+            [
+                new CascadingDropdown(
+                    "Delivery Model",
+                    "Delivery Site",
+                    "DelSite_",
+                    [("Offsite", ["NA"]), ("Onsite", ["Client Site"])],
+                    "Delivery Site",
+                    "Choose site",
+                    "Help",
+                    AllowCustomValue: true),
+            ],
+            configureWorkbook: (sheet, _, _) =>
+            {
+                sheet.Cell(2, 4).FormulaA1 = "WORKDAY(TODAY(), 4)";
+            });
+
+        using var ms = new MemoryStream(bytes);
+        using var wb = new XLWorkbook(ms);
+        var sheet = wb.Worksheet("WBS Services");
+        var siteDv = sheet.DataValidations.First(dv =>
+            dv.Ranges.Any(r => r.RangeAddress.FirstAddress.ColumnNumber == 2));
+        Assert.Equal(XLErrorStyle.Warning, siteDv.ErrorStyle);
+
+        // Formula with unsupported/unevaluated Excel function should read safely without throwing
+        var cellText = BulkExcelHelper.ReadCell(sheet.Cell(2, 4));
+        Assert.NotNull(cellText);
+    }
+
+    [Fact]
+    public void ProjectBulkImportService_SubventureCascade_DependsOnCustomerName()
+    {
+        var clients = new List<Client>
+        {
+            new()
+            {
+                Name = "Tata",
+                SubVentures =
+                [
+                    new SubVenture { Name = "Tata Motors" },
+                    new SubVenture { Name = "Tata Consultancy" },
+                    new SubVenture { Name = "Archived Div", DeletedAtUtc = DateTime.UtcNow },
+                ],
+            },
+            new()
+            {
+                Name = "Reliance",
+                SubVentures =
+                [
+                    new SubVenture { Name = "Jio Platforms" },
+                ],
+            },
+            new()
+            {
+                Name = "Empty Customer",
+                SubVentures = [],
+            },
+        };
+
+        var subVentureGroups = ProjectBulkImportService.BuildSubVentureCascadeGroups(clients);
+        Assert.Equal(2, subVentureGroups.Count);
+
+        var projectTypeGroups = new List<(string ParentValue, IReadOnlyList<string> ChildValues)>
+        {
+            ("Scope", ["Short term (Ad-hoc)", "Long Term"]),
+            ("Resource", ["Long Term"]),
+        };
+
+        var cascading = ProjectBulkImportService.BuildProjectTemplateCascadingDropdowns(
+            subVentureGroups,
+            projectTypeGroups);
+        Assert.NotNull(cascading);
+        Assert.Equal(2, cascading!.Count);
+
+        var headers = new[] { "Customer Name", "Subventure Name", "Contract Type", "Project Type" };
+        var bytes = BulkExcelHelper.BuildTemplateWorkbook(
+            "Projects",
+            headers,
+            new HashSet<string>(headers, StringComparer.OrdinalIgnoreCase),
+            ["Tata", "Tata Consultancy", "Scope", "Short term (Ad-hoc)"],
+            [
+                ("Customer Name", "Customers", ["Reliance", "Tata", "Empty Customer"]),
+                ("Subventure Name", "Subventures", ["Jio Platforms", "Tata Consultancy", "Tata Motors"]),
+                ("Contract Type", "ContractTypes", ["Scope", "Resource"]),
+                ("Project Type", "ProjectTypes", ["Short term (Ad-hoc)", "Long Term"]),
+            ],
+            [],
+            cascading);
+
+        using var ms = new MemoryStream(bytes);
+        using var wb = new XLWorkbook(ms);
+        var sheet = wb.Worksheet("Projects");
+
+        // Subventure Name (col B) uses =INDIRECT(...) from helper col E (headers.Length + 1)
+        var svValidation = sheet.DataValidations.First(dv =>
+            dv.Ranges.Any(r => r.RangeAddress.FirstAddress.ColumnNumber == 2));
+        Assert.Equal(XLAllowedValues.List, svValidation.AllowedValues);
+        Assert.Equal(XLErrorStyle.Stop, svValidation.ErrorStyle);
+        Assert.Contains("INDIRECT(E2", svValidation.Value, StringComparison.OrdinalIgnoreCase);
+
+        var svHelperFormula = sheet.Cell(2, headers.Length + 1).FormulaA1;
+        Assert.Contains("VLOOKUP(A2", svHelperFormula, StringComparison.Ordinal);
+
+        // Project Type (col D) still cascades from Contract Type (col C) via helper col F
+        var ptValidation = sheet.DataValidations.First(dv =>
+            dv.Ranges.Any(r => r.RangeAddress.FirstAddress.ColumnNumber == 4));
+        Assert.Contains("INDIRECT(F2", ptValidation.Value, StringComparison.OrdinalIgnoreCase);
+
+        // Defined ranges isolate active sub-ventures strictly per customer
+        var tataVentures = wb.DefinedName("SubVent_Tata").Ranges.First().Cells().Select(c => c.GetString()).ToList();
+        var relianceVentures = wb.DefinedName("SubVent_Reliance").Ranges.First().Cells().Select(c => c.GetString()).ToList();
+        Assert.Equal(["Tata Consultancy", "Tata Motors"], tataVentures);
+        Assert.Equal(["Jio Platforms"], relianceVentures);
     }
 }
 

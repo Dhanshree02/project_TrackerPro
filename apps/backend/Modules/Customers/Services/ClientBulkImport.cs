@@ -1,5 +1,6 @@
 using ClosedXML.Excel;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using PMS.API.Infrastructure.Authorization;
 using PMS.API.Infrastructure.Persistence;
 using PMS.API.Modules.ActionCentre.Services;
@@ -534,6 +535,45 @@ public sealed class ClientBulkImportService(
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(hashtext('client_code_seq'));", ct);
 
+        var clientLookup = existingClientByName.ToDictionary(k => k.Key, v => v.Value, StringComparer.OrdinalIgnoreCase);
+        var plannedNewKeys = validatedRows
+            .Select(r => r.ClientName.Trim())
+            .Where(name => !string.IsNullOrWhiteSpace(name) && !clientLookup.ContainsKey(name))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(name => name.ToLowerInvariant(), StringComparer.Ordinal)
+            .ToList();
+
+        foreach (var newName in plannedNewKeys)
+        {
+            var normalized = newName.ToLowerInvariant();
+            if (db.Database.IsNpgsql())
+            {
+                await db.Database.ExecuteSqlRawAsync(
+                    "SELECT pg_advisory_xact_lock(hashtext('client_name_' || {0}));",
+                    [normalized],
+                    ct);
+            }
+
+            var concurrentClient = await db.Clients
+                .Include(c => c.SubVentures)
+                .FirstOrDefaultAsync(c => c.Name.Trim().ToLower() == normalized, ct);
+            if (concurrentClient is null) continue;
+
+            var existingSvNames = new HashSet<string>(
+                concurrentClient.SubVentures
+                    .Where(s => s.DeletedAtUtc == null)
+                    .Select(s => s.Name.Trim()),
+                StringComparer.OrdinalIgnoreCase);
+
+            foreach (var row in validatedRows.Where(r => string.Equals(r.ClientName.Trim(), newName, StringComparison.OrdinalIgnoreCase)))
+            {
+                if (existingSvNames.Contains(row.SubVentureName.Trim()))
+                    throw new ConflictException($"Sub-venture '{row.SubVentureName.Trim()}' already exists under '{concurrentClient.Name}'.");
+            }
+
+            clientLookup[newName] = concurrentClient;
+        }
+
         var existingCodes = await db.Clients.IgnoreQueryFilters()
             .Where(c => c.ClientCode != null && c.ClientCode != "")
             .Select(c => c.ClientCode!)
@@ -544,8 +584,6 @@ public sealed class ClientBulkImportService(
             var digits = new string(code.Where(char.IsDigit).ToArray());
             if (int.TryParse(digits, out var n) && n > maxCodeNum) maxCodeNum = n;
         }
-
-        var clientLookup = existingClientByName.ToDictionary(k => k.Key, v => v.Value, StringComparer.OrdinalIgnoreCase);
 
         foreach (var row in validatedRows)
         {
@@ -632,7 +670,16 @@ public sealed class ClientBulkImportService(
                 createdClients.Add((targetClient, false));
         }
 
-        await db.SaveChangesAsync(ct);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException ex) when (
+            ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation } pg &&
+            string.Equals(pg.ConstraintName, "IX_tbl_clients_Name_UniqueActive", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ConflictException("One or more customers in this upload already exist.");
+        }
         await tx.CommitAsync(ct);
 
         foreach (var (c, isBrandNew) in createdClients)
